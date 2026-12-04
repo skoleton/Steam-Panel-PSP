@@ -1,5 +1,5 @@
 STEAM PANEL FOR PSP
-FINAL-public | User Guide
+Stable v1.1.0 | User Guide
 480 × 272 | PSP-1000 with ARK-4 Live
 
 Steam Panel displays Steam friends, the games they are playing, and recent
@@ -22,7 +22,7 @@ INSTALL ON PSP
    profile once in Steam Panel. Later launches reuse the saved profile.
 3. Start ARK Loader if you use ARK-4 Live. Open Steam Panel from the
    Memory Stick under Game. Keep SteamPanelPower.prx, cacert.pem, and both
-   font files next to EBOOT.PBP in PSP/GAME/SteamPanel.
+   font files and github-ca.pem next to EBOOT.PBP in PSP/GAME/SteamPanel.
 
 LANGUAGE
 
@@ -160,6 +160,22 @@ Bridge says Waiting, Reconnecting, or Paused
 Achievement text appears without its icon
   The Steam image servers may be temporarily unavailable. The app retries
   later and can show a matching icon already received from the Bridge.
+
+IN-APP UPDATES
+
+Stable builds include the update feature. On PSP, leave github-ca.pem
+beside EBOOT.PBP. The app checks GitHub once after Wi-Fi connects.
+SteamPSPBridge checks once at startup and shows notices near the Windows
+tray. A new version is installed only after you confirm the update.
+
+On PSP, choose Settings > App updates > Check for updates. Confirm with X
+when a new version appears. After installation, exit with HOME and
+reopen the app. In the Windows tray, choose Check for updates and confirm.
+SteamPSPBridge restarts after installation.
+
+The update files are checked against GitHub's SHA-256 digest. The PSP
+keeps its previous EBOOT as EBOOT.BAK. Windows keeps SteamPSPBridge.exe.bak.
+API and pairing settings are stored separately and survive updates.
 
 DIAGNOSTICS
 

@@ -6,7 +6,7 @@ Tested on a **PSP-1000 with ARK-4 Live**. The app uses the PSP's native 480 × 2
 
 ## Install on PSP
 
-1. Download `stable-build.zip` from [FINAL-public](../../releases/tag/FINAL-public).
+1. Download [stable-build.zip](../../releases/latest/download/stable-build.zip) for a complete installation. The ZIP includes the PSP updater, its certificate file, and SteamPSPBridge.
 2. Extract it and copy the `PSP` folder to the root of your Memory Stick. For an update, merge folders and keep your existing `steam.ini` and `view.ini`.
 3. Configure an Infrastructure Mode network in PSP Network Settings, turn on WLAN, and check the PSP's clock. If you use ARK-4 Live, activate it with ARK Loader.
 4. Launch Steam Panel from **Game → Memory Stick**, then select your Wi-Fi profile.

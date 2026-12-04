@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 internal static class BridgeUpdater
 {
-    internal const string VersionText = "1.0.2";
+    internal const string VersionText = "1.1.0";
     private const string Api = "https://api.github.com/repos/skoleton/Steam-Panel-PSP/releases/latest";
     private const string AssetRoot = "https://github.com/skoleton/Steam-Panel-PSP/releases/download/";
     private const int Limit = 16 * 1024 * 1024;
