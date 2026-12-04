@@ -28,8 +28,8 @@ static char folder[360] = "ms0:/PSP/GAME/SteamPanel";
 static char preferences[420], log_path[420];
 static int log_enabled;
 static int theme, transition, page, destination, count, revision = -1;
-enum SettingsItem { THEME, TRANSITION, WIFI, BRIGHTNESS, CHARGING, API_SETTINGS, BRIDGE_SETTINGS, LANGUAGE, EXTREME_SAVER, LOG_SETTINGS, SETTINGS_ITEMS };
-enum OptionMenu { OPTIONS_NONE, OPTIONS_THEME, OPTIONS_TRANSITION, OPTIONS_BRIGHTNESS, OPTIONS_CHARGE, OPTIONS_API, OPTIONS_BRIDGE, OPTIONS_LANGUAGE, OPTIONS_SAVER, OPTIONS_LOG };
+enum SettingsItem { THEME, TRANSITION, WIFI, BRIGHTNESS, CHARGING, API_SETTINGS, BRIDGE_SETTINGS, LANGUAGE, EXTREME_SAVER, LOG_SETTINGS, UPDATE_SETTINGS, SETTINGS_ITEMS };
+enum OptionMenu { OPTIONS_NONE, OPTIONS_THEME, OPTIONS_TRANSITION, OPTIONS_BRIGHTNESS, OPTIONS_CHARGE, OPTIONS_API, OPTIONS_BRIDGE, OPTIONS_LANGUAGE, OPTIONS_SAVER, OPTIONS_LOG, OPTIONS_UPDATE };
 enum LogOption { LOG_TOGGLE, LOG_CLEAR, LOG_COUNT };
 enum ApiOption { API_KEY, API_ID, API_ALERTS, API_ALERT_TIME, API_ACHIEVEMENTS, API_ACHIEVEMENT_WAIT,
     API_ACHIEVEMENT_SPEED, API_PAGE_TIME, API_REFRESH, API_COUNT };
@@ -696,7 +696,9 @@ static TextKey help_topic(void)
 {
     static const TextKey root[] = { TEXT_HELP_THEME, TEXT_HELP_ANIMATION,
         TEXT_HELP_WIFI, TEXT_HELP_BRIGHTNESS, TEXT_HELP_CHARGE,
-        TEXT_HELP_API_CUSTOM, TEXT_HELP_BRIDGE_MASTER, TEXT_HELP_LANGUAGE, TEXT_HELP_SAVER, TEXT_LOG_HELP };
+        TEXT_HELP_API_CUSTOM, TEXT_HELP_BRIDGE_MASTER, TEXT_HELP_LANGUAGE, TEXT_HELP_SAVER, TEXT_LOG_HELP,
+        TEXT_UPDATE_HELP };
+    if (option_menu == OPTIONS_UPDATE) return TEXT_UPDATE_HELP;
     if (option_menu == OPTIONS_LOG) return option == LOG_CLEAR ? TEXT_LOG_CLEAR_HELP : TEXT_LOG_HELP;
     if (option_menu == OPTIONS_SAVER) return option ? TEXT_HELP_SAVER_CLOCK : TEXT_HELP_SAVER;
     if (option_menu == OPTIONS_CHARGE) {
@@ -848,6 +850,9 @@ static const char *const *settings_rows(int *length)
         case OPTIONS_LOG:
             state[2] = log_enabled;
             break;
+        case OPTIONS_UPDATE:
+            state[2] = SDL_AtomicGet(&net.update.state);
+            break;
         case OPTIONS_SAVER:
             state[2] = extreme_saver;
             state[3] = draft_saver_clock;
@@ -878,6 +883,11 @@ static const char *const *settings_rows(int *length)
                     tr(extreme_saver ? TEXT_ON : TEXT_OFF));
                 items[EXTREME_SAVER] = text[EXTREME_SAVER];
                 items[LOG_SETTINGS] = tr(TEXT_LOG_TITLE);
+                items[UPDATE_SETTINGS] = tr(TEXT_UPDATE_TITLE);
+                break;
+            case OPTIONS_UPDATE:
+                count = 1;
+                items[0] = tr(state[2] == UPDATE_AVAILABLE ? TEXT_UPDATE_INSTALL : TEXT_UPDATE_CHECK);
                 break;
             case OPTIONS_LOG:
                 count = LOG_COUNT;
@@ -1111,7 +1121,8 @@ static void render(Uint32 now)
     } else if (modal_alpha > 0) {
         box(37, 35 + offset, 406, 224, palette->card, modal_alpha);
         const char *titles[] = { tr(TEXT_SETTINGS), tr(TEXT_THEME), tr(TEXT_ANIMATION), tr(TEXT_BRIGHTNESS),
-            tr(TEXT_CHARGE), tr(TEXT_API_CUSTOM), tr(TEXT_BRIDGE_CUSTOM), tr(TEXT_LANGUAGE), tr(TEXT_SAVER_TITLE), tr(TEXT_LOG_TITLE) };
+            tr(TEXT_CHARGE), tr(TEXT_API_CUSTOM), tr(TEXT_BRIDGE_CUSTOM), tr(TEXT_LANGUAGE), tr(TEXT_SAVER_TITLE),
+            tr(TEXT_LOG_TITLE), tr(TEXT_UPDATE_TITLE) };
         label(titles[option_menu],
             0, palette->ink, 54, 46 + offset, 360, modal_alpha);
         draw_settings_controls(offset, modal_alpha);
@@ -1125,7 +1136,7 @@ static void render(Uint32 now)
         }
         int highlight = option_menu ? option : selection;
         for (int i = 0; i < length; ++i) {
-            int spacing = option_menu == OPTIONS_NONE ? 13 : 15;
+            int spacing = option_menu == OPTIONS_NONE ? 12 : 15;
             int y = 91 + offset + spacing * i;
             if (i == highlight) box(50, y, 379, spacing, palette->button, modal_alpha);
             float opacity = option_menu == OPTIONS_BRIDGE &&
@@ -1133,6 +1144,12 @@ static void render(Uint32 now)
             label(items[i], 2, i == highlight ? palette->accent : palette->ink, 58, y, 360, opacity * modal_alpha);
         }
         const char *note = settings_status[0] ? settings_status : extreme_saver ? "" : status;
+        if (option_menu == OPTIONS_UPDATE && !settings_status[0]) {
+            static const TextKey update_labels[] = { TEXT_UPDATE_VERSION, TEXT_UPDATE_CHECKING,
+                TEXT_UPDATE_AVAILABLE, TEXT_UPDATE_CURRENT, TEXT_UPDATE_DOWNLOADING,
+                TEXT_UPDATE_RESTART, TEXT_UPDATE_FAILED, TEXT_UPDATE_NO_ASSET };
+            note = tr(update_labels[SDL_AtomicGet(&net.update.state)]);
+        }
         if (option_menu == OPTIONS_SAVER) {
             static char current_clock[100];
             static Uint32 clock_updated;
@@ -1427,6 +1444,7 @@ int main(int argc, char **argv)
     diagnostic_log_event("startup presence=%ds achievements=%d bridge=%d power_module=%d",
         api_refresh_seconds, achievements_enabled, downloads.bridge_enabled, power_available);
     path(net.cert, sizeof(net.cert), "cacert.pem");
+    SDL_strlcpy(net.update.folder, folder, sizeof(net.update.folder));
     char rate_path[420];
     path(rate_path, sizeof(rate_path), "steam-rate.txt");
     steam_rate_file(rate_path);
@@ -1508,6 +1526,20 @@ int main(int argc, char **argv)
                 sceCtrlPeekBufferPositive(&pad, 1);
                 prev = pad.Buttons;
             }
+        } else if (settings && option_menu == OPTIONS_UPDATE) {
+            if (push & PSP_CTRL_CROSS) {
+                int state = SDL_AtomicGet(&net.update.state);
+                settings_status[0] = 0;
+                if (extreme_saver) SDL_strlcpy(settings_status, tr(TEXT_UPDATE_SAVER), sizeof(settings_status));
+                else if (!network_online(&net)) {
+                    if (!SDL_AtomicGet(&net.wifi_selected) && !wifi_requested) start_saved_network();
+                    SDL_strlcpy(settings_status, tr(TEXT_UPDATE_WIFI), sizeof(settings_status));
+                } else if (state != UPDATE_CHECKING && state != UPDATE_DOWNLOADING && state != UPDATE_INSTALLED) {
+                    int command = state == UPDATE_AVAILABLE ? UPDATE_DOWNLOADING : UPDATE_CHECKING;
+                    SDL_AtomicSet(&net.update.state, command);
+                    SDL_AtomicSet(&net.update.command, command);
+                }
+            }
         } else if (settings && option_menu == OPTIONS_LOG) {
             if (push & (PSP_CTRL_UP | PSP_CTRL_DOWN)) {
                 option = (option + ((push & PSP_CTRL_UP) ? LOG_COUNT - 1 : 1)) % LOG_COUNT;
@@ -1585,6 +1617,10 @@ int main(int argc, char **argv)
                     case LOG_SETTINGS:
                         option_menu = OPTIONS_LOG;
                         option = LOG_TOGGLE;
+                        break;
+                    case UPDATE_SETTINGS:
+                        option_menu = OPTIONS_UPDATE;
+                        option = 0;
                         break;
                     case EXTREME_SAVER:
                         option_menu = OPTIONS_SAVER;

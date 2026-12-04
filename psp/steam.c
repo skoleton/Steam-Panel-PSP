@@ -869,6 +869,110 @@ int steam_avatar(CURL *curl, const char *url, Body *body)
     return 0;
 }
 
+typedef struct {
+    curl_write_callback writer;
+    void *target;
+    long status;
+} UpdateTransfer;
+
+static size_t update_header(char *data, size_t size, size_t count, void *state)
+{
+    UpdateTransfer *transfer = state;
+    size_t bytes = size * count;
+    if (bytes >= 12 && !memcmp(data, "HTTP/", 5)) {
+        const char *space = memchr(data, ' ', bytes);
+        if (space && data + bytes - space >= 4 &&
+            isdigit((unsigned char)space[1]) && isdigit((unsigned char)space[2]) &&
+            isdigit((unsigned char)space[3]))
+            transfer->status = (space[1] - '0') * 100 + (space[2] - '0') * 10 + space[3] - '0';
+    }
+    return bytes;
+}
+
+static size_t update_write(char *data, size_t size, size_t count, void *state)
+{
+    UpdateTransfer *transfer = state;
+    return transfer->status == 200 ? transfer->writer(data, size, count, transfer->target) : size * count;
+}
+
+int steam_update_https(const char *url, const char *cert, curl_write_callback writer, void *target)
+{
+    char address[2048];
+    if (SDL_strlcpy(address, url, sizeof(address)) >= sizeof(address)) return 0;
+    CURL *curl = curl_easy_init();
+    if (!curl) return 0;
+    CURLM *pool = NULL;
+    UpdateTransfer transfer = { .writer = writer, .target = target };
+    char details[CURL_ERROR_SIZE] = "";
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
+    curl_easy_setopt(curl, CURLOPT_CAINFO, cert);
+    curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Steam-Panel-PSP-Updater/1.0");
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 12000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 180000L);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, update_header);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &transfer);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, update_write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &transfer);
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, details);
+    int ok = 0;
+    for (int redirects = 0; redirects < 5; ++redirects) {
+        if (strncmp(address, "https://", 8) || cancelled(progress_data, 0, 0, 0, 0)) break;
+        const char *host_start = address + 8;
+        const char *path = strchr(host_start, '/');
+        char host[48], entry[72];
+        if (!path || sizeof(host) <= (size_t)(path - host_start)) break;
+        snprintf(host, sizeof(host), "%.*s", (int)(path - host_start), host_start);
+        if (strcmp(host, "api.github.com") && strcmp(host, "github.com") &&
+            strcmp(host, "release-assets.githubusercontent.com") &&
+            strcmp(host, "objects.githubusercontent.com")) break;
+        Uint32 started = SDL_GetTicks();
+        int slot = resolve_host(host, 0, entry, sizeof(entry));
+        Uint32 resolved = SDL_GetTicks();
+        if (slot < 0) {
+            diagnostic_log_event("update DNS failed host=%s ms=%u", host, (unsigned)(resolved - started));
+            break;
+        }
+        struct curl_slist *resolve = curl_slist_append(NULL, entry);
+        if (!resolve) break;
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
+        curl_easy_setopt(curl, CURLOPT_URL, address);
+        transfer.status = 0;
+        details[0] = 0;
+        CURLcode code = perform_request(curl, &pool, 180000);
+        curl_off_t tcp = 0, tls_ready = 0, first_byte = 0;
+        long os_error = 0, verify = 0;
+        curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &tcp);
+        curl_easy_getinfo(curl, CURLINFO_APPCONNECT_TIME_T, &tls_ready);
+        curl_easy_getinfo(curl, CURLINFO_STARTTRANSFER_TIME_T, &first_byte);
+        curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &os_error);
+        curl_easy_getinfo(curl, CURLINFO_SSL_VERIFYRESULT, &verify);
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, NULL);
+        curl_slist_free_all(resolve);
+        const unsigned char *ip = (const unsigned char *)&dns[slot].address.s_addr;
+        diagnostic_log_event("update HTTPS host=%s ip=%u.%u.%u.%u http=%ld curl=%d dns_ms=%u elapsed_ms=%u tcp_us=%u tls_us=%u ttfb_us=%u",
+            host, (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
+            transfer.status, (int)code, (unsigned)(resolved - started), (unsigned)(SDL_GetTicks() - resolved),
+            (unsigned)tcp, (unsigned)(tls_ready > tcp ? tls_ready - tcp : 0), (unsigned)first_byte);
+        if (code != CURLE_OK)
+            diagnostic_log_event("update HTTPS failure host=%s errno=%ld tls_verify=%ld", host, os_error, verify);
+        if (code == CURLE_SSL_CACERT_BADFILE || code == CURLE_PEER_FAILED_VERIFICATION)
+            diagnostic_log_event("update TLS detail=%.*s", 128, details[0] ? details : curl_easy_strerror(code));
+        if (code != CURLE_OK) break;
+        if (transfer.status == 200) { ok = 1; break; }
+        char *next = NULL;
+        curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &next);
+        if (!next || SDL_strlcpy(address, next, sizeof(address)) >= sizeof(address)) break;
+    }
+    curl_easy_cleanup(curl);
+    if (pool) curl_multi_cleanup(pool);
+    return ok;
+}
+
 int steam_achievement_games(CURL *curl, const Config *config, AchievementGame *games)
 {
     char url[220];

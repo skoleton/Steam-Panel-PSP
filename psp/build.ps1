@@ -16,7 +16,7 @@ $objects=@()
 if ($env:STEAM_PSP_OSK_FIXTURE -eq "1") { $oskFixture = @("-DSTEAM_PANEL_OSK_TEST=1") } else { $oskFixture = @() }
 $fixture=@()
 if ($env:STEAM_PSP_FIXTURE -eq "1") { $fixture+= "-DSTEAM_PANEL_UI_TEST=1" }
-foreach ($item in 'main','network','steam','view','keyboard','entropy','clock','panel_power','downloads','locale','debug_info','diagnostic_log','notice_audio','status_notice','deps/cJSON') {
+foreach ($item in 'main','network','steam','view','keyboard','entropy','clock','panel_power','downloads','locale','debug_info','diagnostic_log','notice_audio','status_notice','update','deps/cJSON') {
   $object=($item -replace '.*/','')+'.o'
   & psp-gcc -O2 -g0 -G0 -Wall -Wextra -std=gnu11 -D_PSP_FW_VERSION=660 @include @fixture @oskFixture -c "$item.c" -o $object
   if ($LASTEXITCODE) { exit $LASTEXITCODE }

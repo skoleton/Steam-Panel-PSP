@@ -374,6 +374,13 @@ int network_run(void *data)
             next_refresh = now;
             previous_interval = 0;
         }
+        if (SDL_AtomicGet(&net->update.command)) {
+            diagnostic_log_event("update network pause");
+            panel_update_run(&net->update);
+            diagnostic_log_event("update network resumed");
+            SDL_AtomicSet(&net->busy, 0);
+            continue;
+        }
         int configured = SDL_AtomicGet(&net->refresh_interval);
         int interval = saver ? STEAM_SAVER_REFRESH_SECONDS : SDL_clamp(configured, STEAM_PRESENCE_MIN_SECONDS, STEAM_PRESENCE_MAX_SECONDS);
         Uint32 interval_ms = (Uint32)interval * 1000;

@@ -18,6 +18,7 @@ using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("SteamPSPBridge")]
 [assembly: System.Reflection.AssemblyProduct("SteamPSPBridge")]
+[assembly: System.Reflection.AssemblyFileVersion(BridgeUpdater.VersionText + ".0")]
 
 internal sealed class SteamDownloadBridge : ApplicationContext
 {
@@ -34,7 +35,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     private readonly ToolStripMenuItem pairing;
     private readonly ToolStripMenuItem startup;
     private readonly ToolStripMenuItem directStatus, launchSteam, steamStartupItem;
-    private readonly ToolStripMenuItem autoPair, language, quit;
+    private readonly ToolStripMenuItem autoPair, language, updateItem, quit;
     private readonly SteamLogonStartup steamStartup = new SteamLogonStartup();
     private readonly SteamLiveProgress direct;
     private readonly ManualResetEvent stopping = new ManualResetEvent(false);
@@ -65,8 +66,12 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     private int achievementRevision;
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--apply-update") {
+            BridgeUpdater.Apply(args);
+            return;
+        }
         bool first;
         using (var instance = new Mutex(true, @"Local\SteamPanelPSPDownloadBridge", out first))
         {
@@ -124,6 +129,16 @@ internal sealed class SteamDownloadBridge : ApplicationContext
             language.DropDownItems.Add(item);
         }
         menu.Items.Add(language);
+        updateItem = new ToolStripMenuItem();
+        updateItem.Click += async delegate {
+            updateItem.Enabled = false;
+            bool restart = false;
+            try { restart = await BridgeUpdater.CheckAndInstall(L); }
+            catch (Exception e) { MessageBox.Show(e.Message, "SteamPSPBridge update"); }
+            finally { updateItem.Enabled = true; }
+            if (restart) ExitThread();
+        };
+        menu.Items.Add(updateItem);
         quit = new ToolStripMenuItem();
         quit.Click += delegate { ExitThread(); };
         menu.Items.Add(quit);
@@ -160,6 +175,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         launchSteam.Text = L("Start Steam for exact progress", "Spustit Steam pro přesná procenta",
             "Запустить Steam для точного прогресса", "正確な進捗を取得するモードで Steam を起動");
         language.Text = L("Language", "Jazyk", "Язык", "言語");
+        updateItem.Text = L("Check for updates", "Zkontrolovat aktualizace", "Проверить обновления", "更新を確認");
         quit.Text = L("Exit", "Ukončit", "Выход", "終了");
         for (int i = 0; i < language.DropDownItems.Count; i++)
             ((ToolStripMenuItem)language.DropDownItems[i]).Checked = i == BridgeLanguage.Selected;

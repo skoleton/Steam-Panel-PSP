@@ -3,6 +3,7 @@
 #include "steam.h"
 #include <SDL.h>
 
+#include "update.h"
 #define CACHE_SIZE 48
 #define ROWS 4
 enum { GAME_NOTICE_MAX = MAX_FRIENDS, STANDARD_NOTICE_MAX = 12, AVATAR_TEXTURE_SIZE = 32 };
@@ -36,6 +37,7 @@ typedef struct {
     SDL_atomic_t stop, refresh, wifi_ready, wifi_selected, wifi_profile, busy;
     SDL_atomic_t refresh_interval, achievements_enabled;
     SDL_atomic_t saver, saver_receiving;
+    PanelUpdate update;
 } Network;
 
 int network_run(void *data);

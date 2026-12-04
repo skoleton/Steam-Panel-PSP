@@ -19,7 +19,7 @@ enum { BRIDGE_RETRY_MS = 220, BRIDGE_READY_MS = 350, BRIDGE_MISSES = 3, BRIDGE_S
 
 static int bridge_online(Network *net)
 {
-    return !SDL_AtomicGet(&net->saver) && network_online(net);
+    return !panel_update_busy(&net->update) && !SDL_AtomicGet(&net->saver) && network_online(net);
 }
 
 static int parse_address(const char *code, struct sockaddr_in *address)
@@ -301,6 +301,10 @@ int download_run(void *data)
     int icon_revision = 0, next_icon = 0;
     Achievement pending[ACHIEVEMENT_MAX];
     while (!SDL_AtomicGet(&downloads->net->stop)) {
+        if (panel_update_busy(&net->update)) {
+            SDL_Delay(100);
+            continue;
+        }
         SDL_LockMutex(downloads->lock);
         int enabled = downloads->bridge_enabled && downloads->enabled;
         int revision = downloads->revision, pairing = downloads->bridge_enabled ? downloads->pairing : 0;
@@ -332,6 +336,7 @@ int download_run(void *data)
         int held_status = 0;
         if (ready && pairing == PAIR_WAITING) {
             int result = discover(net, code);
+            if (panel_update_busy(&net->update)) continue;
             diagnostic_log_event("bridge pairing result=%d ms=%u", result,
                 (unsigned)(SDL_GetTicks() - started));
             SDL_LockMutex(downloads->lock);
@@ -343,6 +348,7 @@ int download_run(void *data)
         } else if (ready && enabled && code[0] && !standby) {
             BridgePoll poll = { .sent = -1, .received = -1 };
             fetch(net, code, &status, &poll);
+            if (panel_update_busy(&net->update)) continue;
             Uint32 elapsed = SDL_GetTicks() - started;
             if (status.state < 0) {
                 ++failed_polls;
@@ -376,6 +382,7 @@ int download_run(void *data)
                 }
             }
         }
+        if (panel_update_busy(&net->update)) continue;
         if (standby) status.state = DOWNLOAD_STANDBY;
         SDL_LockMutex(downloads->lock);
         int current = revision == downloads->revision;

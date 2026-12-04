@@ -1,4 +1,5 @@
 #include "locale.h"
+#include "update.h"
 #include <SDL.h>
 
 const char *const language_names[LANGUAGE_COUNT] = { "English", "Čeština", "Русский", "日本語" };

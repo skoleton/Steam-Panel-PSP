@@ -6,7 +6,7 @@ Tested on a **PSP-1000 with ARK-4 Live**. The app uses the PSP's native 480 × 2
 
 ## Install on PSP
 
-1. Download `stable-build.zip` from [Releases](../../releases/latest).
+1. Download `stable-build.zip` from [FINAL-public](../../releases/tag/FINAL-public).
 2. Extract it and copy the `PSP` folder to the root of your Memory Stick. For an update, merge folders and keep your existing `steam.ini` and `view.ini`.
 3. Configure an Infrastructure Mode network in PSP Network Settings, turn on WLAN, and check the PSP's clock. If you use ARK-4 Live, activate it with ARK Loader.
 4. Launch Steam Panel from **Game → Memory Stick**, then select your Wi-Fi profile.
@@ -22,6 +22,12 @@ Friends and achievements use the Steam Web API directly. The information availab
 4. For exact download progress, choose **Start Steam for exact progress** in the Windows tray menu. This may restart Steam. A value prefixed with `~` is an estimate based on Steam logs.
 
 After five failed polls, the PSP pauses Bridge communication. Choose **Retry Bridge connection** in the same settings menu to reuse the saved pairing. Pair again if your PC address changed.
+
+## In-app updates
+
+Use **Settings → App updates → Check for updates** on PSP, or **Check for updates** in the SteamPSPBridge tray menu. Each app downloads its own file from an eligible numbered GitHub release and verifies its SHA-256 digest before installing. Restart the PSP app after installation. The Windows Bridge restarts itself.
+
+A first-time PSP installation of the updater requires its companion `github-ca.pem` next to `EBOOT.PBP`. The update asset `psp-update.pbp` replaces only `EBOOT.PBP` on an updater-enabled installation. Keep your existing configuration files. The updater keeps the previous executable as a backup.
 
 ## Controls and settings
 
