@@ -1,0 +1,30 @@
+#ifndef STEAM_PANEL_VIEW_H
+#define STEAM_PANEL_VIEW_H
+#include "downloads.h"
+
+typedef struct {
+    SDL_Color bg, card, button, avatar, ink, accent, playing;
+} Palette;
+extern SDL_Renderer *renderer;
+extern const Palette *palette;
+enum { THEME_COUNT = 3 };
+enum { FONT_DIAGNOSTICS = 4 };
+extern const Palette palettes[THEME_COUNT];
+
+int view_init(const char *font_file, const char *regular, const char *bold, const char *japanese);
+void view_close(void);
+void view_begin_frame(Uint32 now);
+void view_text_budget(int uploads);
+void box(int x, int y, int w, int h, SDL_Color color, float alpha);
+int label(const char *text, int font, SDL_Color color,
+    int x, int y, int width, float alpha);
+int view_can_prepare_text(void);
+void prepare_label(const char *text, int font, int width);
+void prepare_friend_label(const Friend *friend, int status);
+void draw_friend(Network *net, const Friend *f, int y, int dx, int dy, float alpha);
+void draw_friend_avatar(Network *net, const char *url, const char *name, int x, int y, float alpha);
+void draw_dot(int y, int playing, float alpha);
+void draw_achievement_icon(Downloads *data, int generation, int index, int x, int y);
+void draw_api_achievement_icon(Network *net, const char *url, Downloads *bridge,
+    int generation, int fallback, int x, int y);
+#endif

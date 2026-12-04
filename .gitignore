@@ -1,0 +1,14 @@
+dist/
+*.o
+*.elf
+*.prx
+*.PBP
+*.map
+*.rsp
+ordered-imports/
+steam.ini
+view.ini
+*.log
+*.log.*
+steam-rate.txt
+download-bridge.key

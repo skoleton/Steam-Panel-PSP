@@ -1,0 +1,458 @@
+#include "locale.h"
+#include "network.h"
+#include <SDL_image.h>
+#include "status_notice.h"
+#include "diagnostic_log.h"
+#include <pspnet.h>
+#include <pspnet_inet.h>
+#include <pspnet_resolver.h>
+#include <psppower.h>
+#include <pspnet_apctl.h>
+#include <psputility_netmodules.h>
+#include <pspwlan.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void report(Network *net, const char *status)
+{
+    SDL_LockMutex(net->lock);
+    snprintf(net->status, sizeof(net->status), "%s", status);
+    SDL_UnlockMutex(net->lock);
+}
+
+int network_online(Network *net)
+{
+    int state;
+    return !SDL_AtomicGet(&net->stop) && SDL_AtomicGet(&net->wifi_ready) == 1 &&
+        SDL_AtomicGet(&net->wifi_selected) && sceWlanGetSwitchState() &&
+        sceNetApctlGetState(&state) == 0 && state == PSP_NET_APCTL_STATE_GOT_IP;
+}
+
+static int stopped(void *data, curl_off_t a, curl_off_t b, curl_off_t c, curl_off_t d)
+{
+    (void)a; (void)b; (void)c; (void)d;
+    Network *net = data;
+    return !network_online(net);
+}
+
+static void request_progress(void *data, enum SteamPhase phase)
+{
+    Network *net = data;
+    if (SDL_AtomicGet(&net->saver)) return;
+    SDL_LockMutex(net->lock);
+    if (!net->count)
+        snprintf(net->status, sizeof(net->status), "%s", phase == STEAM_DNS
+            ? tr(TEXT_NET_DNS) : tr(TEXT_NET_WAIT));
+    SDL_UnlockMutex(net->lock);
+}
+
+static int find_avatar(Network *net, const char *url)
+{
+    for (int i = 0; i < CACHE_SIZE; ++i)
+        if (net->avatars[i].attempted && !strcmp(net->avatars[i].url, url)) return i;
+    return -1;
+}
+
+static int oldest_avatar(Network *net)
+{
+    int oldest = 0;
+    for (int i = 0; i < CACHE_SIZE; ++i) {
+        if (!net->avatars[i].attempted) return i;
+        if (net->avatars[i].ready < net->avatars[oldest].ready ||
+            (net->avatars[i].ready == net->avatars[oldest].ready &&
+             net->avatars[i].touch < net->avatars[oldest].touch)) oldest = i;
+    }
+    return oldest;
+}
+
+static int decode_avatar(const Body *body, Uint32 *pixels)
+{
+    if (!body->size) return 0;
+    SDL_RWops *input = SDL_RWFromConstMem(body->data, (int)body->size);
+    SDL_Surface *image = input ? IMG_Load_RW(input, 1) : NULL;
+    if (!image) return 0;
+    SDL_Surface *rgba = SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_ABGR8888, 0);
+    SDL_FreeSurface(image);
+    if (!rgba) return 0;
+    SDL_Surface *target = SDL_CreateRGBSurfaceWithFormatFrom(pixels, AVATAR_TEXTURE_SIZE,
+        AVATAR_TEXTURE_SIZE, 32, AVATAR_TEXTURE_SIZE * sizeof(*pixels), SDL_PIXELFORMAT_ABGR8888);
+    SDL_SetSurfaceBlendMode(rgba, SDL_BLENDMODE_NONE);
+    int ok = target && SDL_BlitScaled(rgba, NULL, target, NULL) == 0;
+    if (target) SDL_FreeSurface(target);
+    SDL_FreeSurface(rgba);
+    return ok;
+}
+
+static void fetch_one_avatar(Network *net, CURL *curl)
+{
+    static Uint32 next_fetch;
+    Uint32 now = SDL_GetTicks();
+    if (next_fetch && !SDL_TICKS_PASSED(now, next_fetch)) return;
+    char url[200] = "";
+    SDL_LockMutex(net->lock);
+    int icons = SDL_AtomicGet(&net->achievements_enabled) ? net->achievement_count : 0;
+    int saver = SDL_AtomicGet(&net->saver);
+    int pending = saver ? net->notice_count : 0;
+    int rows = ROWS;
+    for (int i = -1; i < pending + rows + icons; ++i) {
+        const char *wanted = i < 0 ? net->notice_avatar :
+            i < pending ? net->notices[(net->notice_head + i) % GAME_NOTICE_MAX].avatar :
+            i < pending + rows ? net->wanted[i - pending] :
+            net->achievements[i - pending - rows].icon;
+        if (!wanted[0]) continue;
+        int index = find_avatar(net, wanted);
+        if (index >= 0) {
+            net->avatars[index].touch = ++net->clock;
+            if (net->avatars[index].ready || !SDL_TICKS_PASSED(now,
+                net->avatars[index].retry_after)) continue;
+        }
+        if (!url[0] && steam_image_ready(wanted)) snprintf(url, sizeof(url), "%s", wanted);
+    }
+    SDL_UnlockMutex(net->lock);
+    if (!url[0]) return;
+
+    Body body = {0};
+    steam_avatar(curl, url, &body);
+    Uint32 started = SDL_GetTicks();
+    Uint32 pixels[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
+    int ready = decode_avatar(&body, pixels);
+    Uint32 elapsed = SDL_GetTicks() - started;
+    if (body.size && (!ready || elapsed >= 12))
+        diagnostic_log_event("image prepare ok=%d bytes=%u ms=%u", ready,
+            (unsigned)body.size, (unsigned)elapsed);
+    free(body.data);
+    next_fetch = SDL_GetTicks() + 500;
+    SDL_LockMutex(net->lock);
+    int index = find_avatar(net, url);
+    if (index < 0) index = oldest_avatar(net);
+    AvatarCache *slot = &net->avatars[index];
+    if (!ready && slot->ready) {
+        next_fetch = SDL_GetTicks() + 3000;
+        SDL_UnlockMutex(net->lock);
+        return;
+    }
+    slot->attempted = 1;
+    slot->touch = ++net->clock;
+    slot->retry_after = SDL_GetTicks() + (steam_image_ready(url) ? 60000 : 30000);
+    slot->ready = ready;
+    if (ready) memcpy(slot->pixels, pixels, sizeof(pixels));
+    snprintf(slot->url, sizeof(slot->url), "%s", url);
+    SDL_UnlockMutex(net->lock);
+}
+
+static void keep_cached_game(SteamAchievement *list, int *count,
+    const SteamAchievement *cached, int cached_count, unsigned app)
+{
+    for (int i = 0; i < cached_count; ++i) {
+        if (cached[i].app != app) continue;
+        int position = 0;
+        while (position < *count && list[position].unlocked >= cached[i].unlocked) ++position;
+        if (position == ACHIEVEMENT_MAX) break;
+        if (*count < ACHIEVEMENT_MAX) ++*count;
+        memmove(list + position + 1, list + position, (*count - position - 1) * sizeof(*list));
+        list[position] = cached[i];
+    }
+}
+
+static int refresh_achievements(Network *net, CURL *curl, Uint32 now)
+{
+    static AchievementGame games[ACHIEVEMENT_GAMES];
+    static SteamAchievement list[ACHIEVEMENT_MAX], cached[ACHIEVEMENT_MAX];
+    static SteamAchievement snapshot[ACHIEVEMENT_MAX];
+    static Config account;
+    static int revision = -1, language = -1, game_count, next_game, count, cached_count, completed;
+    static Uint32 refresh;
+    static int previous_enabled, previous_saver;
+    int enabled = SDL_AtomicGet(&net->achievements_enabled);
+    int saver = SDL_AtomicGet(&net->saver);
+    if (saver != previous_saver) {
+        previous_saver = saver;
+        // Keep a pending scan and the displayed cache when switching modes.
+        refresh = now;
+    }
+    if (enabled != previous_enabled) {
+        previous_enabled = enabled;
+        game_count = next_game = 0;
+        refresh = now;
+    }
+    if (!enabled) return 0;
+    SDL_LockMutex(net->lock);
+    int current_revision = net->config_revision;
+    int current_language = get_language();
+    if (revision != current_revision || language != current_language) {
+        revision = current_revision;
+        language = current_language;
+        game_count = next_game = 0;
+        refresh = now;
+    }
+    if (next_game >= game_count && SDL_TICKS_PASSED(now, refresh)) {
+        account = net->config;
+        cached_count = net->achievement_count;
+        memcpy(cached, net->achievements, cached_count * sizeof(*cached));
+    }
+    SDL_UnlockMutex(net->lock);
+
+    if (next_game >= game_count) {
+        if (!SDL_TICKS_PASSED(now, refresh) || !account.key[0] || !account.id[0]) return 0;
+        refresh = now + (saver ? STEAM_SAVER_REFRESH_SECONDS : STEAM_METADATA_REFRESH_SECONDS) * 1000u;
+        if (saver) SDL_AtomicSet(&net->saver_receiving, 1);
+        game_count = steam_achievement_games(curl, &account, games);
+        diagnostic_log_event("achievement scan games=%d ms=%u", game_count, (unsigned)(SDL_GetTicks() - now));
+        next_game = count = completed = 0;
+        if (game_count != 0) return game_count > 0;
+    } else {
+        const AchievementGame *game = &games[next_game];
+        if (saver) SDL_AtomicSet(&net->saver_receiving, 1);
+        if (steam_achievement_game(curl, &account, game, list, &count, cached, cached_count))
+            ++completed;
+        else {
+            if (saver && stopped(net, 0, 0, 0, 0)) return 0;
+            keep_cached_game(list, &count, cached, cached_count, game->app);
+        }
+        ++next_game;
+        if (next_game == game_count)
+            diagnostic_log_event("achievement scan finished valid_games=%d entries=%d", completed, count);
+        if (!completed) return next_game < game_count;
+    }
+    int more = next_game < game_count;
+    if (more && !saver) return 1;
+    SteamAchievement *entries = list;
+    int visible = count;
+    if (more) {
+        memcpy(snapshot, list, count * sizeof(*snapshot));
+        for (int i = next_game; i < game_count; ++i)
+            keep_cached_game(snapshot, &visible, cached, cached_count, games[i].app);
+        entries = snapshot;
+    }
+    SDL_LockMutex(net->lock);
+    if (revision == net->config_revision && language == get_language() &&
+        SDL_AtomicGet(&net->wifi_selected) &&
+        (net->achievement_count != visible || memcmp(net->achievements, entries, visible * sizeof(*entries)))) {
+        memcpy(net->achievements, entries, visible * sizeof(*entries));
+        net->achievement_count = visible;
+        ++net->achievement_revision;
+    }
+    SDL_UnlockMutex(net->lock);
+    return more;
+}
+
+static int started_game(const Friend *old, const Friend *current)
+{
+    if (!old || !old->playing) return 1;
+    if (old->game_id[0] && current->game_id[0]) return strcmp(old->game_id, current->game_id) != 0;
+    return old->game[0] && current->game[0] && strcmp(old->game, current->game) != 0;
+}
+
+static void queue_game_notices(Network *net, const Friend *list, int count)
+{
+    if (!net->roster_ready) return;
+    int limit = SDL_AtomicGet(&net->saver) ? GAME_NOTICE_MAX : STANDARD_NOTICE_MAX;
+    for (int i = 0; i < count && net->notice_count < limit; ++i) {
+        const Friend *current = &list[i];
+        if (!current->playing) continue;
+        const Friend *old = NULL;
+        for (int j = 0; j < net->count; ++j) {
+            if (!strcmp(net->roster[j].id, current->id)) { old = &net->roster[j]; break; }
+        }
+        if (!started_game(old, current)) continue;
+        int index = (net->notice_head + net->notice_count) % GAME_NOTICE_MAX;
+        snprintf(net->notices[index].name, sizeof(net->notices[index].name), "%s", current->name);
+        snprintf(net->notices[index].game, sizeof(net->notices[index].game), "%s", current->game);
+        snprintf(net->notices[index].avatar, sizeof(net->notices[index].avatar), "%s", current->avatar);
+        net->notice_count++;
+    }
+}
+
+int network_run(void *data)
+{
+    Network *net = data;
+    int common = 0, inet = 0, base = 0, socket = 0, ap = 0, resolver = 0, curl_ready = 0;
+    CURL *curl = NULL, *images = NULL;
+    Friend *scratch = NULL;
+    if (!(common = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON) >= 0) ||
+        !(inet = sceUtilityLoadNetModule(PSP_NET_MODULE_INET) >= 0) ||
+        !(base = sceNetInit(256 * 1024, 0x30, 4096, 0x30, 4096) >= 0) ||
+        !(socket = sceNetInetInit() >= 0) ||
+        !(ap = sceNetApctlInit(0x8000, 0x30) >= 0)) {
+        report(net, tr(TEXT_NET_START_FAIL));
+        status_notice_post(STATUS_ERROR, tr(TEXT_NET_START_FAIL));
+        goto exit;
+    }
+    resolver = sceNetResolverInit() >= 0;
+    if (!(curl_ready = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) ||
+        !(scratch = malloc(sizeof(net->roster)))) {
+        report(net, tr(TEXT_NET_HTTPS_FAIL));
+        status_notice_post(STATUS_ERROR, tr(TEXT_NET_HTTPS_FAIL));
+        goto exit;
+    }
+    SDL_AtomicSet(&net->wifi_ready, 1);
+    diagnostic_log_event("wifi services ready");
+    Uint32 next_refresh = SDL_GetTicks();
+    Uint32 last_refresh = next_refresh;
+    Uint32 next_wifi = next_refresh, wifi_started = next_refresh;
+    int was_online = 0, joining = 0, failures = 0, allow_extras = 0;
+    int previous_interval = 0;
+    int previous_saver = 0;
+    while (!SDL_AtomicGet(&net->stop)) {
+        SDL_AtomicSet(&net->busy, 1);
+        Uint32 now = SDL_GetTicks();
+        int saver = SDL_AtomicGet(&net->saver);
+        if (saver != previous_saver) {
+            previous_saver = saver;
+            steam_set_saver_transport(saver);
+            next_refresh = now;
+            previous_interval = 0;
+            SDL_AtomicSet(&net->saver_receiving, 0);
+        }
+        if (!SDL_AtomicGet(&net->wifi_selected)) {
+            was_online = joining = failures = allow_extras = 0;
+            SDL_AtomicSet(&net->saver_receiving, 0);
+            next_wifi = now;
+            SDL_AtomicSet(&net->busy, 0);
+            SDL_Delay(150);
+            continue;
+        }
+        int state = 0;
+        int wlan = sceWlanGetSwitchState();
+        int online = wlan && sceNetApctlGetState(&state) == 0 && state == PSP_NET_APCTL_STATE_GOT_IP;
+        if (!online) {
+            SDL_AtomicSet(&net->saver_receiving, 0);
+            int profile = SDL_AtomicGet(&net->wifi_profile);
+            if (was_online) {
+                diagnostic_log_event("wifi disconnected state=%d switch=%d", state, wlan);
+                if (!wlan) sceNetApctlDisconnect();
+                next_wifi = now;
+            }
+            was_online = allow_extras = 0;
+            if (joining && (!wlan || now - wifi_started >= 20000 ||
+                (state == PSP_NET_APCTL_STATE_DISCONNECTED && now - wifi_started >= 3000))) {
+                sceNetApctlDisconnect();
+                joining = 0;
+                next_wifi = now + 5000;
+            }
+            if (!wlan) {
+                report(net, tr(TEXT_WLAN_OFF));
+                status_notice_post(STATUS_ERROR, tr(TEXT_WLAN_OFF));
+            }
+            else if (!profile) {
+                report(net, tr(TEXT_WLAN_LOST));
+                status_notice_post(STATUS_ERROR, tr(TEXT_WLAN_LOST));
+                SDL_AtomicSet(&net->wifi_selected, 0);
+            } else if (!joining && SDL_TICKS_PASSED(now, next_wifi)) {
+                diagnostic_log_event("wifi retry state=%d", state);
+                report(net, tr(TEXT_WLAN_RETRY));
+                status_notice_post(STATUS_RECOVERY, tr(TEXT_WLAN_RETRY));
+                if (state != PSP_NET_APCTL_STATE_DISCONNECTED) sceNetApctlDisconnect();
+                else if (sceNetApctlConnect(profile) >= 0) {
+                    joining = 1;
+                    wifi_started = now;
+                }
+                next_wifi = now + 5000;
+            }
+            SDL_AtomicSet(&net->busy, 0);
+            SDL_Delay(150);
+            continue;
+        }
+        if (!was_online) {
+            diagnostic_log_event("wifi acquired IP");
+            steam_reset_network();
+            if (images) curl_easy_cleanup(images);
+            images = NULL;
+            if (curl) curl_easy_cleanup(curl);
+            curl = curl_easy_init();
+            if (!curl) {
+                report(net, tr(TEXT_NET_HTTPS_FAIL));
+                status_notice_post(STATUS_ERROR, tr(TEXT_NET_HTTPS_FAIL));
+                goto exit;
+            }
+            steam_curl_options(curl, net->cert, net, stopped, request_progress);
+            images = curl_easy_init();
+            if (images) steam_curl_options(images, net->cert, net, stopped, request_progress);
+            was_online = 1;
+            joining = failures = allow_extras = 0;
+            next_refresh = now;
+            previous_interval = 0;
+        }
+        int configured = SDL_AtomicGet(&net->refresh_interval);
+        int interval = saver ? STEAM_SAVER_REFRESH_SECONDS : SDL_clamp(configured, STEAM_PRESENCE_MIN_SECONDS, STEAM_PRESENCE_MAX_SECONDS);
+        Uint32 interval_ms = (Uint32)interval * 1000;
+        if (previous_interval && previous_interval != interval && allow_extras)
+            next_refresh = last_refresh + interval_ms;
+        previous_interval = interval;
+        int requested = SDL_AtomicSet(&net->refresh, 0);
+        if ((!saver && requested) || SDL_TICKS_PASSED(now, next_refresh)) {
+            Config config;
+            Uint32 retry = interval_ms;
+            SDL_LockMutex(net->lock);
+            config = net->config;
+            int generation = net->config_revision;
+            SDL_UnlockMutex(net->lock);
+            if (config.key[0] && config.id[0] && network_online(net)) {
+                if (saver) {
+                    if (!SDL_AtomicGet(&net->saver_receiving))
+                        diagnostic_log_event("saver HTTPS start cpu_mhz=%d bus_mhz=%d",
+                            scePowerGetCpuClockFrequencyInt(), scePowerGetBusClockFrequencyInt());
+                    SDL_AtomicSet(&net->saver_receiving, 1);
+                }
+                char error[160] = "";
+                Uint32 roster_started = SDL_GetTicks();
+                int count = steam_load(curl, &config, scratch, error, sizeof(error));
+                diagnostic_log_event("friends refresh result=%d ms=%u", count,
+                    (unsigned)(SDL_GetTicks() - roster_started));
+                int still_online = network_online(net);
+                SDL_LockMutex(net->lock);
+                if (generation == net->config_revision && still_online && SDL_AtomicGet(&net->wifi_selected)) {
+                    if (count >= 0 && (count != net->count ||
+                        memcmp(net->roster, scratch, count * sizeof(*scratch)))) {
+                        queue_game_notices(net, scratch, count);
+                        memcpy(net->roster, scratch, count * sizeof(*scratch));
+                        net->count = count;
+                        net->revision++;
+                    }
+                    if (count >= 0) net->roster_ready = 1;
+                    snprintf(net->status, sizeof(net->status), "%s", count < 0 ? error :
+                        count == 0 ? tr(TEXT_NO_ONLINE) : "");
+                }
+                SDL_UnlockMutex(net->lock);
+                allow_extras = (count >= 0 || saver) && still_online;
+                if (count == STEAM_LINK_ERROR && still_online) {
+                    if (failures < 3) ++failures;
+                    retry = SDL_max(retry, 5000u * (1u + failures));
+                } else {
+                    failures = 0;
+                    if (count == STEAM_API_ERROR) retry = SDL_max(retry, 60000u);
+                }
+            }
+            last_refresh = SDL_GetTicks();
+            next_refresh = last_refresh + retry;
+        }
+        int more_achievements = 0;
+        if (allow_extras && network_online(net))
+            more_achievements = refresh_achievements(net, curl, SDL_GetTicks());
+        if (saver && !more_achievements) SDL_AtomicSet(&net->saver_receiving, 0);
+        if (allow_extras && images && network_online(net)) fetch_one_avatar(net, images);
+        SDL_AtomicSet(&net->busy, 0);
+        SDL_Delay(180);
+    }
+
+exit:
+    SDL_AtomicSet(&net->saver_receiving, 0);
+    SDL_AtomicSet(&net->busy, 0);
+    SDL_AtomicSet(&net->wifi_ready, -1);
+    free(scratch);
+    if (curl) curl_easy_cleanup(curl);
+    if (curl_ready) {
+        steam_reset_network();
+        if (images) curl_easy_cleanup(images);
+        curl_global_cleanup();
+    }
+    if (resolver) sceNetResolverTerm();
+    if (ap) { sceNetApctlDisconnect(); sceNetApctlTerm(); }
+    if (socket) sceNetInetTerm();
+    if (base) sceNetTerm();
+    if (inet) sceUtilityUnloadNetModule(PSP_NET_MODULE_INET);
+    if (common) sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON);
+    return 0;
+}
+
