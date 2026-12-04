@@ -36,6 +36,8 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     private readonly ToolStripMenuItem startup;
     private readonly ToolStripMenuItem directStatus, launchSteam, steamStartupItem;
     private readonly ToolStripMenuItem autoPair, language, updateItem, quit;
+    private readonly System.Windows.Forms.Timer startupUpdate;
+    private bool updateChecked;
     private readonly SteamLogonStartup steamStartup = new SteamLogonStartup();
     private readonly SteamLiveProgress direct;
     private readonly ManualResetEvent stopping = new ManualResetEvent(false);
@@ -131,6 +133,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         menu.Items.Add(language);
         updateItem = new ToolStripMenuItem();
         updateItem.Click += async delegate {
+            updateChecked = true;
             updateItem.Enabled = false;
             bool restart = false;
             try { restart = await BridgeUpdater.CheckAndInstall(L); }
@@ -159,6 +162,25 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         new Thread(SampleSteam) { IsBackground = true, Name = "Steam status sampler" }.Start();
         server = new Thread(Serve) { IsBackground = true, Name = "PSP download feed" };
         server.Start();
+        startupUpdate = new System.Windows.Forms.Timer { Interval = 2500 };
+        startupUpdate.Tick += async delegate {
+            startupUpdate.Stop();
+            if (updateChecked) return;
+            updateChecked = true;
+            try {
+                var version = await Task.Run(() => BridgeUpdater.CheckAtStartup());
+                if (version == null || stopping.WaitOne(0)) return;
+                string text = L("Version {0} is available. Use the tray menu to install it.",
+                    "Je dostupná verze {0}. Nainstaluj ji z nabídky u hodin.",
+                    "Доступна версия {0}. Установите её через меню значка.",
+                    "バージョン {0} が利用できます。トレイメニューから更新できます。");
+                tray.ShowBalloonTip(5000, "SteamPSPBridge", String.Format(text, version), ToolTipIcon.Info);
+            }
+            catch (Exception e) {
+                if (!stopping.WaitOne(0)) LogNetwork("startup update check failed=" + e.GetType().Name);
+            }
+        };
+        startupUpdate.Start();
     }
 
     private static string L(string en, string cs, string ru, string ja)
@@ -637,11 +659,12 @@ internal sealed class SteamDownloadBridge : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        stopping.Set();
+        startupUpdate.Dispose();
         tray.Visible = false;
         tray.Dispose();
         if (appIcon != null) appIcon.Dispose();
         menu.Dispose();
-        stopping.Set();
         udp.Close();
         if (server.Join(500)) {
             LogNetwork("session ended");

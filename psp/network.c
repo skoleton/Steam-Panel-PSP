@@ -291,6 +291,8 @@ int network_run(void *data)
     Uint32 next_refresh = SDL_GetTicks();
     Uint32 last_refresh = next_refresh;
     Uint32 next_wifi = next_refresh, wifi_started = next_refresh;
+    Uint32 online_since = next_refresh;
+    int update_checked = 0;
     int was_online = 0, joining = 0, failures = 0, allow_extras = 0;
     int previous_interval = 0;
     int previous_saver = 0;
@@ -356,6 +358,7 @@ int network_run(void *data)
         }
         if (!was_online) {
             diagnostic_log_event("wifi acquired IP");
+            online_since = now;
             steam_reset_network();
             if (images) curl_easy_cleanup(images);
             images = NULL;
@@ -374,9 +377,12 @@ int network_run(void *data)
             next_refresh = now;
             previous_interval = 0;
         }
-        if (SDL_AtomicGet(&net->update.command)) {
+        int automatic_update = !update_checked && !saver && now - online_since >= 2500 &&
+            SDL_AtomicCAS(&net->update.state, UPDATE_IDLE, UPDATE_CHECKING);
+        if (automatic_update || SDL_AtomicGet(&net->update.command)) {
+            update_checked = 1;
             diagnostic_log_event("update network pause");
-            panel_update_run(&net->update);
+            panel_update_run(&net->update, automatic_update);
             diagnostic_log_event("update network resumed");
             SDL_AtomicSet(&net->busy, 0);
             continue;

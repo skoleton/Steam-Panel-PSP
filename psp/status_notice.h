@@ -3,7 +3,7 @@
 
 #include <SDL.h>
 
-typedef enum { STATUS_SUCCESS, STATUS_RECOVERY, STATUS_ERROR, STATUS_LEVELS } StatusLevel;
+typedef enum { STATUS_SUCCESS, STATUS_UPDATE, STATUS_RECOVERY, STATUS_ERROR, STATUS_LEVELS } StatusLevel;
 
 void status_notice_post(StatusLevel level, const char *message);
 void status_notice_resolved(const char *recovery, const char *success);

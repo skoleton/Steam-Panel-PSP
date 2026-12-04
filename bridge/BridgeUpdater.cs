@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 internal static class BridgeUpdater
 {
-    internal const string VersionText = "1.0.1";
+    internal const string VersionText = "1.0.2";
     private const string Api = "https://api.github.com/repos/skoleton/Steam-Panel-PSP/releases/latest";
     private const string AssetRoot = "https://github.com/skoleton/Steam-Panel-PSP/releases/download/";
     private const int Limit = 16 * 1024 * 1024;
@@ -25,13 +25,40 @@ internal static class BridgeUpdater
         public int size { get; set; }
     }
 
-    internal static async Task<bool> CheckAndInstall(Func<string, string, string, string, string> translate)
+    private static Release ReadLatest()
     {
-        var release = await Task.Run(() => new JavaScriptSerializer().Deserialize<Release>(
-            Encoding.UTF8.GetString(DownloadBytes(Api, 65536))));
+        return new JavaScriptSerializer().Deserialize<Release>(
+            Encoding.UTF8.GetString(DownloadBytes(Api, 65536)));
+    }
+
+    private static Version ReleaseVersion(Release release)
+    {
         Version published;
         if (release == null || !Regex.IsMatch(release.tag_name ?? "", @"\Av?[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\z") ||
-            !Version.TryParse(release.tag_name.TrimStart('v'), out published))
+            !Version.TryParse(release.tag_name.TrimStart('v'), out published)) return null;
+        return published;
+    }
+
+    private static Asset WindowsAsset(Release release)
+    {
+        return (release.assets ?? new Asset[0]).FirstOrDefault(a => a.name == "SteamPSPBridge.exe" &&
+            (a.browser_download_url ?? "").StartsWith(AssetRoot, StringComparison.Ordinal) &&
+            a.size >= 64 && a.size <= Limit && ValidDigest(a.digest));
+    }
+
+    internal static Version CheckAtStartup()
+    {
+        var release = ReadLatest();
+        var published = ReleaseVersion(release);
+        return published != null && published.CompareTo(new Version(VersionText)) > 0 &&
+            WindowsAsset(release) != null ? published : null;
+    }
+
+    internal static async Task<bool> CheckAndInstall(Func<string, string, string, string, string> translate)
+    {
+        var release = await Task.Run(() => ReadLatest());
+        var published = ReleaseVersion(release);
+        if (published == null)
         {
             MessageBox.Show(translate("No compatible update on GitHub yet.", "Na GitHubu zatím není kompatibilní aktualizace.",
                 "На GitHub ещё нет совместимого обновления.", "対応する更新はまだありません。"), "SteamPSPBridge");
@@ -43,9 +70,7 @@ internal static class BridgeUpdater
                 "Установлена последняя версия.", "最新バージョンです。"), "SteamPSPBridge");
             return false;
         }
-        Asset asset = (release.assets ?? new Asset[0]).FirstOrDefault(a => a.name == "SteamPSPBridge.exe" &&
-            (a.browser_download_url ?? "").StartsWith(AssetRoot, StringComparison.Ordinal) &&
-            a.size >= 64 && a.size <= Limit && ValidDigest(a.digest));
+        Asset asset = WindowsAsset(release);
         if (asset == null) throw new InvalidDataException("This release has no verified Windows update.");
         string prompt = translate("Download and install version {0}?", "Stáhnout a nainstalovat verzi {0}?",
             "Скачать и установить версию {0}?", "バージョン {0} をダウンロードしてインストールしますか？");

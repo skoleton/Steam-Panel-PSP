@@ -96,12 +96,12 @@ void status_notice_draw(Uint32 now)
     if (x >= 480) return;
 
     static const SDL_Color backgrounds[] = {
-        { 29, 100, 65, 255 }, { 238, 191, 70, 255 }, { 153, 35, 54, 255 }
+        { 29, 100, 65, 255 }, { 31, 81, 115, 255 }, { 238, 191, 70, 255 }, { 153, 35, 54, 255 }
     };
     static const SDL_Color foregrounds[] = {
-        { 238, 255, 241, 255 }, { 42, 30, 7, 255 }, { 255, 246, 245, 255 }
+        { 238, 255, 241, 255 }, { 236, 248, 255, 255 }, { 42, 30, 7, 255 }, { 255, 246, 245, 255 }
     };
-    static const TextKey titles[] = { TEXT_STATUS_SUCCESS, TEXT_STATUS_RECOVERY, TEXT_STATUS_ERROR };
+    static const TextKey titles[] = { TEXT_STATUS_SUCCESS, TEXT_UPDATE_TITLE, TEXT_STATUS_RECOVERY, TEXT_STATUS_ERROR };
     SDL_Color bg = backgrounds[level], ink = foregrounds[level];
     box(x, Y, WIDTH, HEIGHT, bg, 1);
     box(x, Y, 3, HEIGHT, ink, 1);

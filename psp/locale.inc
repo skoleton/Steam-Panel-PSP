@@ -194,6 +194,7 @@ X(UPDATE_INSTALL, "Download and install update", "Stáhnout a nainstalovat", "С
 X(UPDATE_VERSION, "Installed version " PANEL_UPDATE_VERSION, "Nainstalovaná verze " PANEL_UPDATE_VERSION, "Установлена версия " PANEL_UPDATE_VERSION, "インストール済み " PANEL_UPDATE_VERSION)
 X(UPDATE_CHECKING, "Checking GitHub…", "Kontroluji GitHub…", "Проверка GitHub…", "GitHub を確認中…")
 X(UPDATE_AVAILABLE, "New version available. Press X to install.", "Je tu nová verze. Instaluj tlačítkem X.", "Доступно обновление. Нажмите X.", "新しいバージョンがあります。X で更新。")
+X(UPDATE_NOTICE, "Update available. See Settings.", "Nová verze je v Nastavení.", "Доступно обновление в настройках.", "更新があります。設定を開いてください。")
 X(UPDATE_CURRENT, "You have the latest version.", "Máš nejnovější verzi.", "Установлена последняя версия.", "最新バージョンです。")
 X(UPDATE_DOWNLOADING, "Downloading and verifying…", "Stahuji a ověřuji…", "Загрузка и проверка…", "ダウンロードと検証中…")
 X(UPDATE_RESTART, "Installed. Exit with HOME and reopen the app.", "Hotovo. Ukonči aplikaci přes HOME a znovu ji spusť.", "Готово. Выйдите через HOME и запустите снова.", "完了。HOME で終了して起動し直してください。")

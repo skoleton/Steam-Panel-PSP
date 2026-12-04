@@ -25,6 +25,8 @@ After five failed polls, the PSP pauses Bridge communication. Choose **Retry Bri
 
 ## In-app updates
 
+Starting with v1.0.2, both apps check GitHub once after startup. On PSP the check waits for Wi-Fi. SteamPSPBridge shows the notification in the Windows tray. Notifications appear only for a newer compatible release. Installation starts when you confirm it.
+
 Use **Settings → App updates → Check for updates** on PSP, or **Check for updates** in the SteamPSPBridge tray menu. Each app downloads its own file from an eligible numbered GitHub release and verifies its SHA-256 digest before installing. Restart the PSP app after installation. The Windows Bridge restarts itself.
 
 A first-time PSP installation of the updater requires its companion `github-ca.pem` next to `EBOOT.PBP`. The update asset `psp-update.pbp` replaces only `EBOOT.PBP` on an updater-enabled installation. Keep your existing configuration files. The updater keeps the previous executable as a backup.

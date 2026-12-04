@@ -1,6 +1,8 @@
 #include "update.h"
 #include "steam.h"
 #include "diagnostic_log.h"
+#include "locale.h"
+#include "status_notice.h"
 #include "cJSON.h"
 #include <mbedtls/sha256.h>
 #include <ctype.h>
@@ -134,15 +136,17 @@ static int install_update(const char *folder, const char *cert)
     return UPDATE_FAILED;
 }
 
-void panel_update_run(PanelUpdate *update)
+void panel_update_run(PanelUpdate *update, int automatic)
 {
-    int command = SDL_AtomicSet(&update->command, 0);
+    int command = automatic ? UPDATE_CHECKING : SDL_AtomicSet(&update->command, 0);
     if (!command) return;
     char cert[420];
     snprintf(cert, sizeof(cert), "%s/github-ca.pem", update->folder);
     int result = command == UPDATE_CHECKING ? check_update(cert) : UPDATE_FAILED;
     if (command == UPDATE_DOWNLOADING && package.url[0])
         result = install_update(update->folder, cert);
-    diagnostic_log_event("update result=%d", result);
-    SDL_AtomicSet(&update->state, result);
+    diagnostic_log_event("update result=%d automatic=%d", result, automatic);
+    SDL_AtomicSet(&update->state, automatic && result != UPDATE_AVAILABLE ? UPDATE_IDLE : result);
+    if (automatic && result == UPDATE_AVAILABLE)
+        status_notice_post(STATUS_UPDATE, tr(TEXT_UPDATE_NOTICE));
 }
