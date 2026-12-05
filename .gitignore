@@ -12,3 +12,4 @@ view.ini
 *.log.*
 steam-rate.txt
 download-bridge.key
+.deps/

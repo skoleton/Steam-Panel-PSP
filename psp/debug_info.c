@@ -1,3 +1,5 @@
+#include "memory_profile.h"
+#include "gpu_list.h"
 #include "debug_info.h"
 #include "view.h"
 #include "panel_power.h"
@@ -9,7 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-extern const char _ftext[], _end[];
+extern const char _ftext[], _etext[], _end[];
 extern int sce_newlib_heap_kb_size;
 
 typedef struct {
@@ -22,9 +24,10 @@ static SDL_SpinLock lock;
 static Diagnostics live;
 
 static Uint32 last_sample, frames, fps_tenths;
-static int started, visible, fps_pinned;
-static Uint32 next_read;
-enum { DEBUG_ROWS = 15, DEBUG_COLUMNS = 144, LINE_WIDTH = 456 };
+static int started, visible, pinned, memory_page;
+static Uint32 next_read, next_pinned_read;
+static char pinned_total[64], pinned_split[72], pinned_other[48];
+enum { DEBUG_ROWS = 17, DEBUG_STEPS = 15, DEBUG_COLUMNS = 144, LINE_WIDTH = 456 };
 static const SDL_Color white = { 228, 233, 239, 255 };
 
 unsigned debug_input(unsigned buttons, unsigned push, Uint32 now)
@@ -46,7 +49,11 @@ unsigned debug_input(unsigned buttons, unsigned push, Uint32 now)
         if (held) push &= ~shoulders;
         held = toggled = 0;
     }
-    if (visible && (push & PSP_CTRL_CROSS)) fps_pinned = !fps_pinned;
+    if (visible && (push & PSP_CTRL_CROSS)) debug_toggle_pinned();
+    if (visible && (push & PSP_CTRL_SQUARE)) {
+        memory_page = !memory_page;
+        next_read = now;
+    }
     return visible ? 0 : push;
 }
 
@@ -96,6 +103,11 @@ static void line(const char *text, int y)
 static double mib(size_t bytes)
 {
     return bytes / (1024.0 * 1024.0);
+}
+
+static size_t code_size(void)
+{
+    return (uintptr_t)_etext - (uintptr_t)_ftext;
 }
 
 static void memory_lines(char *free_ram, char *app_ram, char *system_ram, size_t cap)
@@ -212,17 +224,82 @@ static void read_step(Downloads *downloads, char rows[][DEBUG_COLUMNS], unsigned
             if (brightness) snprintf(rows[14], DEBUG_COLUMNS, "Brightness %d%%", brightness);
             else SDL_strlcpy(rows[14], "Brightness system", DEBUG_COLUMNS);
             break;
+        case 14: {
+            unsigned textures;
+            size_t texture_bytes = view_texture_memory(&textures);
+            size_t code = code_size();
+            snprintf(rows[15], DEBUG_COLUMNS, "Textures %u KiB RAM + %u KiB VRAM (%u)",
+                (unsigned)((texture_bytes + 1023) / 1024),
+                (unsigned)((view_vram_texture_memory() + 1023) / 1024), textures);
+            snprintf(rows[16], DEBUG_COLUMNS, "App code %.2f MiB (includes linked libraries)", mib(code));
+            break;
+        }
     }
+}
+
+static void draw_memory_page(Uint32 now)
+{
+    static char rows[13][DEBUG_COLUMNS];
+    if (SDL_TICKS_PASSED(now, next_read)) {
+        MemoryProfile sample;
+        next_read = now + 1000;
+        if (memory_profile_read(&sample)) {
+            static const char *names[] = {"General", "Fonts / rasterization", "HTTPS / transfer",
+                "Image decode", "Steam JSON", "Texture allocations"};
+            size_t fixed = ((uintptr_t)_end - (uintptr_t)_ftext) - code_size();
+            struct mallinfo heap = mallinfo();
+            size_t used = heap.uordblks > 0 ? (size_t)heap.uordblks : 0;
+            size_t tracked = 0;
+            int order[MEM_GROUPS];
+            for (int i = 0; i < MEM_GROUPS; ++i) {
+                tracked += sample.live[i];
+                int j = i;
+                while (j > 0 && sample.peak[order[j-1]] < sample.peak[i]) {
+                    order[j] = order[j-1];
+                    --j;
+                }
+                order[j] = i;
+            }
+            snprintf(rows[0], DEBUG_COLUMNS, "Heap used %.2f MiB   Tracked %.2f MiB", mib(used), mib(tracked));
+            snprintf(rows[1], DEBUG_COLUMNS, "Unattributed / allocator overhead ~%u KiB",
+                (unsigned)((used > tracked ? used - tracked : 0) / 1024));
+            for (int i = 0; i < MEM_GROUPS; ++i) {
+                int group = order[i];
+                snprintf(rows[2+i], DEBUG_COLUMNS, "%s: %u KiB now   %u KiB peak", names[group],
+                    (unsigned)((sample.live[group] + 1023) / 1024),
+                    (unsigned)((sample.peak[group] + 1023) / 1024));
+            }
+            snprintf(rows[8], DEBUG_COLUMNS, "Fixed data / buffers %.2f MiB   Code %.2f MiB",
+                mib(fixed), mib(code_size()));
+            snprintf(rows[9], DEBUG_COLUMNS, "Fixed subset: Steam / Bridge %u KiB   Profiler %u KiB",
+                (unsigned)((sizeof(Network) + sizeof(Downloads)) / 1024),
+                (unsigned)(memory_profile_table_size() / 1024));
+            snprintf(rows[10], DEBUG_COLUMNS, "App module + used heap %.2f MiB", mib(fixed + code_size() + used));
+            PspGpuListInfo gpu = psp_gpu_list_info();
+            snprintf(rows[11], DEBUG_COLUMNS, "GPU peak %u KiB   Fixed %u KiB   Splits %u   Extra %u",
+                (gpu.peak + 1023) / 1024, gpu.capacity / 1024, gpu.restarts, gpu.expanded);
+            if (sample.missed)
+                snprintf(rows[12], DEBUG_COLUMNS, "Tracking missed %u events", sample.missed);
+        }
+    }
+    box(0, 0, 480, 272, (SDL_Color){24, 26, 29, 255}, .84f);
+    line("debug.info / Memory   (heap groups sorted by peak)", 8);
+    for (unsigned i = 0; i < SDL_arraysize(rows); ++i) line(rows[i], 28 + 16 * i);
+    line("Square: Overview    X: Toggle FPS + RAM    L + R (3 s): Return", 249);
 }
 
 void debug_draw(Downloads *downloads, unsigned power, int brightness, Uint32 now)
 {
+    if (memory_page) {
+        draw_memory_page(now);
+        return;
+    }
     static char rows[DEBUG_ROWS][DEBUG_COLUMNS], displayed[DEBUG_ROWS][DEBUG_COLUMNS];
     static unsigned step, cursor;
     if (SDL_TICKS_PASSED(now, next_read)) {
         // Keep PSP calls and texture creation on separate frames.
         read_step(downloads, rows, step, power, brightness, now);
-        step = (step + 1) % 14;
+        step = (step + 1) % DEBUG_STEPS;
         next_read = now + 65;
     } else {
         for (unsigned i = 0; i < DEBUG_ROWS; ++i) {
@@ -237,16 +314,43 @@ void debug_draw(Downloads *downloads, unsigned power, int brightness, Uint32 now
     const SDL_Color overlay = { 24, 26, 29, 255 };
     box(0, 0, 480, 272, overlay, 0.78f);
     line("debug.info", 8);
-    for (int i = 0; i < DEBUG_ROWS; ++i) line(displayed[i], 26 + 14 * i);
-    line(fps_pinned ? "X: Hide FPS on panel    L + R (3 s): Return" :
-        "X: Show FPS on panel    L + R (3 s): Return", 249);
+    for (int i = 0; i < DEBUG_ROWS; ++i) line(displayed[i], 25 + 13 * i);
+    line(pinned ? "X: Hide FPS + RAM    Square: Memory    L + R (3 s): Return" :
+        "X: Show FPS + RAM    Square: Memory    L + R (3 s): Return", 249);
 }
 
-void debug_draw_pinned_fps(void)
+void debug_toggle_pinned(void)
 {
-    if (!fps_pinned) return;
-    char text[16];
-    snprintf(text, sizeof(text), "%u FPS", (unsigned)((fps_tenths + 5) / 10));
-    label(text, 2, palette->accent, 304, 42, 62, 1);
+    pinned = !pinned;
+    next_pinned_read = 0;
 }
 
+int debug_is_pinned(void)
+{
+    return pinned;
+}
+
+void debug_draw_pinned(void)
+{
+    if (!pinned) return;
+    Uint32 now = SDL_GetTicks();
+    if (!next_pinned_read || SDL_TICKS_PASSED(now, next_pinned_read)) {
+        next_pinned_read = now + 1000;
+        struct mallinfo heap = mallinfo();
+        size_t module = (uintptr_t)_end - (uintptr_t)_ftext;
+        size_t total = module + (heap.uordblks > 0 ? (size_t)heap.uordblks : 0);
+        size_t code = code_size();
+        unsigned count;
+        size_t textures = view_texture_memory(&count);
+        size_t other = total > code + textures ? total - code - textures : 0;
+        snprintf(pinned_total, sizeof(pinned_total), "%u FPS  |  App %.2f MiB",
+            (unsigned)((fps_tenths + 5) / 10), mib(total));
+        snprintf(pinned_split, sizeof(pinned_split), "Code %.2f  Tex %.2f", mib(code), mib(textures));
+        snprintf(pinned_other, sizeof(pinned_other), "Other %.2f MiB", mib(other));
+    }
+    const SDL_Color overlay = {24, 26, 29, 255};
+    box(176, 3, 184, 39, overlay, .86f);
+    label(pinned_total, FONT_DIAGNOSTICS, palette->accent, 182, 3, 172, 1);
+    label(pinned_split, FONT_DIAGNOSTICS, white, 182, 16, 172, 1);
+    label(pinned_other, FONT_DIAGNOSTICS, white, 182, 29, 172, 1);
+}

@@ -16,7 +16,6 @@ typedef struct {
     int state;
     unsigned image_id;
     Uint32 retry_after;
-    unsigned char pixels[ACHIEVEMENT_ICON_BYTES];
 } AchievementIcon;
 
 typedef struct {
@@ -31,6 +30,7 @@ typedef struct {
     unsigned next_image_id;
 } Downloads;
 
+void bridge_icon_key(const Achievement *entry, char key[220]);
 int download_run(void *data);
 int download_code_valid(const char *code);
 

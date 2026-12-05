@@ -71,14 +71,14 @@ int panel_power_open(const char *module_path)
     return 0;
 }
 
-unsigned panel_power_update(int brightness, int limit, int high, int low, int saver_clock_index)
+unsigned panel_power_update(int brightness, int limit, int high, int low, PanelClockMode clock)
 {
     if (!started) return 0;
     unsigned command = POWER_PULSE | ((unsigned)brightness << 14) |
         ((unsigned)high << 7) | (unsigned)low;
     if (limit) command |= POWER_LIMIT;
-    if (saver_clock_index >= 0 && saver_clock_index <= PANEL_SAVER_NETWORK_CLOCK)
-        command |= POWER_SAVER | ((unsigned)saver_clock_index << POWER_SAVER_CLOCK_SHIFT);
+    if (clock == PANEL_CLOCK_IDLE) command |= POWER_IDLE_CLOCK;
+    if (clock == PANEL_CLOCK_EXTREME) command |= POWER_SAVER;
     if (command != last_command) last_send = sceKernelGetSystemTimeLow() - 250000;
     last_command = command;
     panel_power_keepalive();

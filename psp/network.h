@@ -4,6 +4,7 @@
 #include <SDL.h>
 
 #include "update.h"
+#include "profile.h"
 #define CACHE_SIZE 48
 #define ROWS 4
 enum { GAME_NOTICE_MAX = MAX_FRIENDS, STANDARD_NOTICE_MAX = 12, AVATAR_TEXTURE_SIZE = 32 };
@@ -13,7 +14,6 @@ typedef struct {
 } GameNotice;
 typedef struct {
     char url[200];
-    Uint32 pixels[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
     unsigned touch;
     Uint32 retry_after;
     int attempted, ready;
@@ -38,6 +38,9 @@ typedef struct {
     SDL_atomic_t refresh_interval, achievements_enabled;
     SDL_atomic_t saver, saver_receiving;
     PanelUpdate update;
+    SteamProfile profile;
+    SDL_atomic_t profile_visible;
+    unsigned profile_revision;
 } Network;
 
 int network_run(void *data);

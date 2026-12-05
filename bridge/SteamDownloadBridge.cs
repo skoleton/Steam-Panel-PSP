@@ -36,7 +36,13 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     private readonly ToolStripMenuItem startup;
     private readonly ToolStripMenuItem directStatus, launchSteam, steamStartupItem;
     private readonly ToolStripMenuItem autoPair, language, updateItem, quit;
-    private readonly System.Windows.Forms.Timer startupUpdate;
+    private readonly ToolStripMenuItem dashboardItem;
+    private readonly System.Windows.Forms.Timer startupUpdate, dashboardTimer;
+    private readonly EventWaitHandle dashboardSignal;
+    private BridgeDashboard dashboard;
+    private IPAddress[] dashboardAddresses = new IPAddress[0];
+    private bool canLaunchSteam;
+    private long lastPspPoll;
     private bool updateChecked;
     private readonly SteamLogonStartup steamStartup = new SteamLogonStartup();
     private readonly SteamLiveProgress direct;
@@ -74,24 +80,34 @@ internal sealed class SteamDownloadBridge : ApplicationContext
             BridgeUpdater.Apply(args);
             return;
         }
+        bool showDashboard = args.Contains("--dashboard") && !args.Contains("--tray");
         bool first;
         using (var instance = new Mutex(true, @"Local\SteamPanelPSPDownloadBridge", out first))
+        using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SteamPanelPSPDashboard"))
         {
-            if (!first) return;
+            if (!first) {
+                if (showDashboard) open.Set();
+                return;
+            }
             Application.EnableVisualStyles();
-            try { Application.Run(new SteamDownloadBridge()); }
+            try { Application.Run(new SteamDownloadBridge(open, showDashboard)); }
             catch (Exception e) { MessageBox.Show(e.Message, "SteamPSPBridge", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
     }
 
-    private SteamDownloadBridge()
+    private SteamDownloadBridge(EventWaitHandle signal, bool showOnStart)
     {
+        dashboardSignal = signal;
         token = ReadToken();
         udp = new UdpClient(new IPEndPoint(IPAddress.Any, Port));
         udp.Client.ReceiveBufferSize = 128 * 1024;
         udp.Client.SendBufferSize = 128 * 1024;
         menu = new ContextMenuStrip();
         menu.Items.Add(new ToolStripMenuItem("SteamPSPBridge") { Enabled = false });
+        dashboardItem = new ToolStripMenuItem();
+        dashboardItem.Click += delegate { ShowDashboard(); };
+        menu.Items.Add(dashboardItem);
+        menu.Items.Add(new ToolStripSeparator());
         autoPair = new ToolStripMenuItem();
         autoPair.Click += delegate
         {
@@ -149,16 +165,13 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         tray = new NotifyIcon { Text = "SteamPSPBridge", Icon = appIcon ?? SystemIcons.Application,
             ContextMenuStrip = menu, Visible = true };
-        tray.DoubleClick += delegate
-        {
-            var address = LocalAddresses().FirstOrDefault();
-            if (address != null) ShowCode(address);
-        };
+        tray.DoubleClick += delegate { ShowDashboard(); };
         direct = new SteamLiveProgress();
         Localize();
         logWriter = new Thread(WriteNetworkLog) { IsBackground = true, Name = "PSP Bridge log" };
         logWriter.Start();
         LogNetwork("session started port=" + Port);
+        NormalizeStartup();
         new Thread(SampleSteam) { IsBackground = true, Name = "Steam status sampler" }.Start();
         server = new Thread(Serve) { IsBackground = true, Name = "PSP download feed" };
         server.Start();
@@ -181,6 +194,13 @@ internal sealed class SteamDownloadBridge : ApplicationContext
             }
         };
         startupUpdate.Start();
+        dashboardTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        dashboardTimer.Tick += delegate {
+            if (dashboardSignal.WaitOne(0)) ShowDashboard();
+            else if (dashboard != null && dashboard.Visible) RefreshDashboard();
+        };
+        dashboardTimer.Start();
+        if (showOnStart) ShowDashboard();
     }
 
     private static string L(string en, string cs, string ru, string ja)
@@ -190,6 +210,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
 
     private void Localize()
     {
+        dashboardItem.Text = L("Open dashboard", "Otevřít ovládací panel", "Открыть панель", "パネルを開く");
         autoPair.Text = L("Enable automatic pairing", "Povolit automatické párování", "Разрешить автосопряжение", "自動ペアリングを許可");
         pairing.Text = L("Manual pairing code", "Ruční párovací kód", "Ручной код сопряжения", "手動ペアリングコード");
         startup.Text = L("Start bridge at Windows sign-in", "Spouštět bridge po přihlášení do Windows",
@@ -201,6 +222,84 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         quit.Text = L("Exit", "Ukončit", "Выход", "終了");
         for (int i = 0; i < language.DropDownItems.Count; i++)
             ((ToolStripMenuItem)language.DropDownItems[i]).Checked = i == BridgeLanguage.Selected;
+        if (dashboard != null) dashboard.Localize();
+    }
+
+    private void ShowDashboard()
+    {
+        if (dashboard == null) {
+            dashboard = new BridgeDashboard(appIcon);
+            dashboard.Pair += () => autoPair.PerformClick();
+            dashboard.ManualPair += ShowDashboardPairing;
+            dashboard.Exact += async () => await StartExactSteam();
+            dashboard.Updates += () => updateItem.PerformClick();
+            dashboard.Logs += OpenBridgeLog;
+            dashboard.Quit += () => ExitThread();
+            dashboard.BridgeStartup += SetStartup;
+            dashboard.SteamStartup += SetSteamStartup;
+            dashboard.Language += index => language.DropDownItems[index].PerformClick();
+        }
+        dashboardAddresses = LocalAddresses();
+        canLaunchSteam = File.Exists(Path.Combine(Steam.Root, "steam.exe"));
+        RefreshDashboard();
+        dashboard.Show();
+        if (dashboard.WindowState == FormWindowState.Minimized) dashboard.WindowState = FormWindowState.Normal;
+        dashboard.Activate();
+    }
+
+    private void ShowDashboardPairing()
+    {
+        var addresses = LocalAddresses();
+        if (addresses.Length == 1) ShowCode(addresses[0]);
+        else if (addresses.Length > 1) {
+            var choices = new ContextMenuStrip();
+            foreach (var ip in addresses) {
+                var address = ip;
+                choices.Items.Add(address.ToString(), null, delegate { ShowCode(address); });
+            }
+            choices.Closed += delegate { choices.Dispose(); };
+            choices.Show(Cursor.Position);
+        }
+    }
+
+    private void OpenBridgeLog()
+    {
+        string path = Path.Combine(DataFolder, "Bridge.log");
+        try {
+            if (File.Exists(path)) using (Process.Start(path)) { }
+        }
+        catch (Exception e) { MessageBox.Show(dashboard, e.Message, "SteamPSPBridge"); }
+    }
+
+    private void RefreshDashboard()
+    {
+        long now = DateTime.UtcNow.Ticks;
+        long seen = Interlocked.Read(ref lastPspPoll);
+        bool connected = seen > 0 && now - seen <= TimeSpan.FromSeconds(6).Ticks;
+        int pairSeconds = (int)Math.Ceiling(Math.Max(0, Interlocked.Read(ref pairingUntil) - now) /
+            (double)TimeSpan.TicksPerSecond);
+        string snapshot = Utf8.GetString(downloadSnapshot);
+        int line = snapshot.IndexOf('\n');
+        string download = "", details = "";
+        int percent = -1;
+        if (line >= 0) {
+            string[] fields = snapshot.Substring(0, line).Split(' ');
+            int state, estimate, rate, eta;
+            if (fields.Length == 6 && Int32.TryParse(fields[1], out state) && state > 0 &&
+                Int32.TryParse(fields[2], out percent) && Int32.TryParse(fields[3], out estimate) &&
+                Int32.TryParse(fields[4], out rate) && Int32.TryParse(fields[5], out eta)) {
+                download = snapshot.Substring(line + 1);
+                details = String.Format("{0:0.00} MB/s", rate / 1000.0);
+                if (percent >= 0) details = String.Format("{0}{1:0.#}%   ·   {2}", estimate > 0 ? "~" : "", percent / 10.0, details);
+                if (eta > 0) details += "   ·   " + TimeSpan.FromSeconds(eta).ToString(@"h\:mm\:ss");
+            }
+        }
+        bool atSignIn;
+        using (var key = StartupKey(false))
+            atSignIn = key != null && OwnStartup(key.GetValue(StartupValue) as string);
+        dashboard.RefreshStatus(connected, String.Join("  ·  ", dashboardAddresses.Take(2).Select(a => a.ToString())),
+            pairSeconds, download, details, percent, direct.Current != null, canLaunchSteam && !restartingSteam,
+            atSignIn, steamStartup.IsManaged, updateItem.Enabled);
     }
 
     private static string ReadToken()
@@ -241,7 +340,30 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         return Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", write);
     }
 
-    private string StartupCommand { get { return "\"" + Application.ExecutablePath + "\""; } }
+    private string StartupCommand { get { return "\"" + Application.ExecutablePath + "\" --tray"; } }
+
+    private bool OwnStartup(string value)
+    {
+        return String.Equals(value, StartupCommand, StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(value, "\"" + Application.ExecutablePath + "\"", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void NormalizeStartup()
+    {
+        try
+        {
+            using (var key = StartupKey(true))
+            {
+                if (key == null) return;
+                string previous = key.GetValue(StartupValue) as string;
+                if (OwnStartup(previous) && !String.Equals(previous, StartupCommand, StringComparison.OrdinalIgnoreCase))
+                    key.SetValue(StartupValue, StartupCommand);
+            }
+        }
+        catch (UnauthorizedAccessException) { LogNetwork("could not update the sign-in entry"); }
+        catch (System.Security.SecurityException) { LogNetwork("could not update the sign-in entry"); }
+        catch (IOException) { LogNetwork("could not update the sign-in entry"); }
+    }
 
     private void SetStartup()
     {
@@ -249,7 +371,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
         {
             using (var key = StartupKey(true))
             {
-                if (String.Equals(key.GetValue(StartupValue) as string, StartupCommand, StringComparison.OrdinalIgnoreCase))
+                if (OwnStartup(key.GetValue(StartupValue) as string))
                     key.DeleteValue(StartupValue, false);
                 else key.SetValue(StartupValue, StartupCommand);
             }
@@ -277,8 +399,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
             : L("Start Steam for exact progress", "Spustit Steam pro přesná procenta",
                 "Запустить Steam для точного прогресса", "正確な進捗を取得するモードで Steam を起動");
         using (var key = StartupKey(false))
-            startup.Checked = key != null && String.Equals(key.GetValue(StartupValue) as string,
-                StartupCommand, StringComparison.OrdinalIgnoreCase);
+            startup.Checked = key != null && OwnStartup(key.GetValue(StartupValue) as string);
         foreach (ToolStripItem old in pairing.DropDownItems.Cast<ToolStripItem>().ToArray()) old.Dispose();
         foreach (var ip in LocalAddresses())
         {
@@ -365,9 +486,10 @@ internal sealed class SteamDownloadBridge : ApplicationContext
                 switch (kind)
                 {
                     case "SPD1":
-                        if (Matches(expected, request))
+                        if (Matches(expected, request)) {
+                            Interlocked.Exchange(ref lastPspPoll, DateTime.UtcNow.Ticks);
                             SendReply(downloadSnapshot, remote, id);
-                        else
+                        } else
                             LogNetwork("ignored id=" + id + " reason=invalid_request_or_key");
                         break;
                     case "SPDA1":
@@ -661,6 +783,8 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     {
         stopping.Set();
         startupUpdate.Dispose();
+        dashboardTimer.Dispose();
+        if (dashboard != null) dashboard.CloseForExit();
         tray.Visible = false;
         tray.Dispose();
         if (appIcon != null) appIcon.Dispose();

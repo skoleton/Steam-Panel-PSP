@@ -1,3 +1,4 @@
+#include "image_store.h"
 #include "locale.h"
 #define SDL_MAIN_HANDLED
 #include "view.h"
@@ -8,9 +9,11 @@
 #include "diagnostic_log.h"
 #include "notice_audio.h"
 #include "status_notice.h"
+#include <SDL_image.h>
 #include <pspctrl.h>
 #include <pspkernel.h>
 #include <pspdebug.h>
+#include <pspdisplay.h>
 #include <pspnet_apctl.h>
 #include <psppower.h>
 #include <psprtc.h>
@@ -19,11 +22,15 @@
 #include <stdio.h>
 #include <string.h>
 
-PSP_MODULE_INFO("Steam Panel", 0, 1, 0);
+PSP_MODULE_INFO("Steam Panel", 0, 1, 5);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
-PSP_HEAP_SIZE_KB(7680);
+#ifndef STEAM_PANEL_HEAP_KIB
+#define STEAM_PANEL_HEAP_KIB 8192
+#endif
+PSP_HEAP_SIZE_KB(STEAM_PANEL_HEAP_KIB);
 
 static Network net;
+static int profile_tab;
 static char folder[360] = "ms0:/PSP/GAME/SteamPanel";
 static char preferences[420], log_path[420];
 static int log_enabled;
@@ -39,7 +46,7 @@ static int option_menu, option;
 static int brightness, charge_enabled = 1, charge_high = 80, charge_low = 10;
 static int draft_brightness, draft_enabled, draft_high, draft_low;
 static int power_available;
-static int extreme_saver, saver_clock = PANEL_SAVER_CLOCK_DEFAULT, draft_saver_clock;
+static int extreme_saver;
 static unsigned power_status;
 static Downloads downloads = { .net = &net, .bridge_enabled = 1, .enabled = 1, .status = { .state = -1 } };
 static int remembered_wifi, notices_enabled = 1, notice_seconds = 5, achievements_enabled = 1;
@@ -167,6 +174,8 @@ static void configure_account(int key_field)
     SDL_LockMutex(net.lock);
     net.config = next;
     net.config_revision++;
+    net.profile.loaded = net.profile.cards = 0;
+    ++net.profile_revision;
     net.achievement_count = 0;
     net.roster_ready = net.notice_count = net.notice_head = 0;
     net.notice_avatar[0] = 0;
@@ -700,7 +709,7 @@ static TextKey help_topic(void)
         TEXT_UPDATE_HELP };
     if (option_menu == OPTIONS_UPDATE) return TEXT_UPDATE_HELP;
     if (option_menu == OPTIONS_LOG) return option == LOG_CLEAR ? TEXT_LOG_CLEAR_HELP : TEXT_LOG_HELP;
-    if (option_menu == OPTIONS_SAVER) return option ? TEXT_HELP_SAVER_CLOCK : TEXT_HELP_SAVER;
+    if (option_menu == OPTIONS_SAVER) return TEXT_HELP_SAVER;
     if (option_menu == OPTIONS_CHARGE) {
         const TextKey charge[] = { TEXT_HELP_CHARGE, TEXT_HELP_HIGH, TEXT_HELP_LOW };
         return charge[option];
@@ -756,11 +765,11 @@ static void draw_settings_controls(int offset, float alpha)
 {
     int x = 54;
     int editing = option_menu == OPTIONS_BRIGHTNESS || option_menu == OPTIONS_CHARGE;
-    if (option_menu != OPTIONS_BRIGHTNESS) {
+    if (option_menu != OPTIONS_BRIGHTNESS && option_menu != OPTIONS_SAVER) {
         draw_control(x, 74 + offset, ICON_UP_DOWN, TEXT_CONTROL_SELECT, 73, alpha);
         x += 73;
     }
-    if (editing || option_menu == OPTIONS_API || option_menu == OPTIONS_SAVER ||
+    if (editing || option_menu == OPTIONS_API ||
         (option_menu == OPTIONS_BRIDGE && downloads.bridge_enabled)) {
         draw_control(x, 74 + offset, ICON_LEFT_RIGHT, TEXT_CONTROL_ADJUST, 79, alpha);
         x += 79;
@@ -782,9 +791,10 @@ static int effective_brightness(void)
 
 static unsigned update_panel_power(int level)
 {
-    int clock = SDL_AtomicGet(&net.saver_receiving) ? PANEL_SAVER_NETWORK_CLOCK : saver_clock;
+    PanelClockMode clock = extreme_saver ? PANEL_CLOCK_EXTREME :
+        steam_transfer_active() ? PANEL_CLOCK_NATIVE : PANEL_CLOCK_IDLE;
     return panel_power_update(level, charge_enabled, charge_high, charge_low,
-        extreme_saver ? clock : -1);
+        clock);
 }
 
 static void log_charge_state(Uint32 now)
@@ -855,7 +865,6 @@ static const char *const *settings_rows(int *length)
             break;
         case OPTIONS_SAVER:
             state[2] = extreme_saver;
-            state[3] = draft_saver_clock;
             break;
     }
     if (!initialized || memcmp(keys, state, sizeof(keys))) {
@@ -953,10 +962,8 @@ static const char *const *settings_rows(int *length)
                 } else items[0] = tr(TEXT_SYSTEM_BRIGHTNESS);
                 break;
             case OPTIONS_SAVER:
-                count = 2;
+                count = 1;
                 items[0] = tr(extreme_saver ? TEXT_SAVER_ENABLED : TEXT_SAVER_DISABLED);
-                snprintf(text[1], sizeof(text[1]), tr(TEXT_SAVER_CLOCK_FMT), panel_saver_clock(draft_saver_clock));
-                items[1] = text[1];
                 break;
         }
     }
@@ -1067,6 +1074,271 @@ static void draw_saver_spinner(Uint32 now)
     }
 }
 
+static int draw_profile_background(Uint32 now)
+{
+    enum { W = 240, H = 136, FRAME_BYTES = W*H*2, FRAME_MS = 100 };
+    static SDL_Texture *still, *motion;
+    static FILE *stream;
+    static int tried, frames, last = -1;
+    static uint16_t rgb[W*H];
+    if (!tried) {
+        char asset[420];
+        tried = 1;
+        path(asset, sizeof(asset), "profile-background.rgb565");
+        stream = fopen(asset, "rb");
+        if (stream) {
+            if (fseek(stream, 0, SEEK_END) == 0) {
+                long bytes = ftell(stream);
+                if (bytes >= FRAME_BYTES && bytes % FRAME_BYTES == 0 && bytes <= 150 * FRAME_BYTES)
+                    frames = (int)(bytes / FRAME_BYTES);
+            }
+            if (frames) {
+                motion = view_create_texture(SDL_PIXELFORMAT_BGR565, SDL_TEXTUREACCESS_STREAMING, W, H);
+                if (motion) SDL_SetTextureScaleMode(motion, SDL_ScaleModeLinear);
+            }
+        }
+        path(asset, sizeof(asset), "profile-background.png");
+        if (!motion) still = view_track_texture(IMG_LoadTexture(renderer, asset));
+    }
+    if (motion) {
+        int frame = (now / FRAME_MS) % frames;
+        if (frame != last && !fseek(stream, frame * FRAME_BYTES, SEEK_SET) &&
+            fread(rgb, 1, sizeof(rgb), stream) == sizeof(rgb) &&
+            !SDL_UpdateTexture(motion, NULL, rgb, W*2)) last = frame;
+    }
+    SDL_Texture *texture = last >= 0 ? motion : still;
+    if (!texture) return 0;
+    SDL_Rect dst = {0, 0, 480, 272};
+    SDL_RenderCopy(renderer, texture, NULL, &dst);
+    box(0, 0, 480, 272, palette->bg, .43f);
+    return 1;
+}
+
+static void draw_profile_level(int level)
+{
+    static SDL_Texture *ring;
+    static int previous = -1;
+    static const SDL_Color colors[] = {
+        {178,188,198,255}, {240,101,110,255}, {235,146,91,255}, {238,200,101,255},
+        {160,208,113,255}, {108,201,138,255}, {103,206,190,255}, {100,188,225,255},
+        {118,154,241,255}, {178,143,239,255}
+    };
+    SDL_Color color = colors[level / 10 % (int)SDL_arraysize(colors)];
+    if (level != previous) {
+        previous = level;
+        if (!ring) ring = view_create_texture(SDL_PIXELFORMAT_ABGR4444, SDL_TEXTUREACCESS_STREAMING, 32, 32);
+        if (ring) {
+            Uint16 pixels[32*32];
+            unsigned rgb = (color.r >> 4) | ((color.g >> 4) << 4) | ((color.b >> 4) << 8);
+            for (int y = 0; y < 32; ++y) {
+                for (int x = 0; x < 32; ++x) {
+                    float d = sqrtf((x-15.5f)*(x-15.5f)+(y-15.5f)*(y-15.5f));
+                    float edge = SDL_clamp(1.40f - fabsf(d - 13.3f), 0.f, 1.f);
+                    pixels[y*32+x] = (Uint16)(rgb | ((unsigned)(edge * 15.f + .5f) << 12));
+                }
+            }
+            SDL_SetTextureBlendMode(ring, SDL_BLENDMODE_BLEND);
+            SDL_UpdateTexture(ring, NULL, pixels, 32 * sizeof(*pixels));
+        }
+    }
+    const SDL_Color blue = {112, 208, 247, 255};
+    int width = label(tr(TEXT_PROFILE_LEVEL), 1, blue, 319, 70, 88, 1);
+    SDL_Rect dst = {319 + width + 5, 63, 32, 32};
+    if (ring) SDL_RenderCopy(renderer, ring, NULL, &dst);
+    char value[12];
+    snprintf(value, sizeof(value), "%d", level);
+    label_centered(value, 2, palette->ink, dst.x + 16, dst.y + 16, 29);
+}
+
+static void draw_profile(Uint32 now)
+{
+    static unsigned seen_revision;
+    static int texture_config = -1;
+    enum { CARD_TEXTURE_SLOTS = 6 };
+    static int badge_uploaded;
+    static struct {
+        SDL_Texture *texture;
+        int index;
+        unsigned touch;
+    } card_slots[CARD_TEXTURE_SLOTS];
+    static unsigned card_clock;
+    static SDL_Texture *badge_texture, *profile_photo;
+    static int photo_uploaded;
+    static Uint32 scroll_epoch;
+    static int ready[PROFILE_CARDS], ready_count;
+    static Uint16 pixels[PROFILE_BADGE_SIZE * PROFILE_BADGE_SIZE];
+    ProfileGame games[PROFILE_GAMES];
+    char name[96], location[144], avatar_url[200], badge[96], xp[32];
+    SDL_Rect art[PROFILE_CARDS];
+    int loaded, inventory, cards, waiting = 0;
+    int values[3], level;
+    SDL_LockMutex(net.lock);
+    SteamProfile *profile = &net.profile;
+    loaded = profile->loaded;
+    level = profile->level;
+    values[0] = profile->games;
+    values[1] = profile->badges;
+    values[2] = profile->screenshots;
+    inventory = profile->inventory;
+    cards = profile->cards;
+    unsigned revision = net.profile_revision;
+    int config_revision = net.config_revision;
+    SDL_strlcpy(name, loaded ? profile->player.name : "", sizeof(name));
+    SDL_strlcpy(avatar_url, loaded ? profile->player.avatar : "", sizeof(avatar_url));
+    SDL_strlcpy(location, loaded ? profile->location : "", sizeof(location));
+    SDL_strlcpy(badge, loaded ? profile->badge_name : "", sizeof(badge));
+    SDL_strlcpy(xp, loaded ? profile->badge_xp : "", sizeof(xp));
+    memcpy(games, profile->top, sizeof(games));
+    int badge_ready = loaded && profile->badge_ready;
+    int photo_ready = loaded && profile->avatar_ready;
+    if (!photo_ready) photo_uploaded = 0;
+    int next_ready[PROFILE_CARDS], next_count = 0;
+    for (int i = 0; i < cards; ++i) {
+        const ProfileCard *card = &profile->card[i];
+        art[i] = (SDL_Rect){card->art_x, card->art_y, card->art_w, card->art_h};
+        if (profile->card[i].ready > 0) next_ready[next_count++] = i;
+        if (!profile->card[i].ready) ++waiting;
+    }
+    SDL_UnlockMutex(net.lock);
+    if (texture_config != config_revision) {
+        texture_config = config_revision;
+        badge_uploaded = photo_uploaded = 0;
+        for (int i = 0; i < CARD_TEXTURE_SLOTS; ++i) card_slots[i].index = -1;
+    }
+    if (photo_ready && !photo_uploaded) {
+        static Uint16 avatar_pixels[PROFILE_AVATAR_SIZE * PROFILE_AVATAR_SIZE];
+        SDL_LockMutex(net.lock);
+        memcpy(avatar_pixels, profile->avatar_pixels, sizeof(avatar_pixels));
+        SDL_UnlockMutex(net.lock);
+        SDL_Texture *photo = view_upload_texture(SDL_PIXELFORMAT_ABGR4444,
+            PROFILE_AVATAR_SIZE, PROFILE_AVATAR_SIZE, avatar_pixels, PROFILE_AVATAR_SIZE * sizeof(*avatar_pixels));
+        if (photo) {
+            view_destroy_texture(profile_photo);
+            profile_photo = photo;
+            SDL_SetTextureScaleMode(profile_photo, SDL_ScaleModeLinear);
+            photo_uploaded = 1;
+        }
+    }
+    if (seen_revision != revision) {
+        if (!ready_count || next_count < ready_count) scroll_epoch = now;
+        ready_count = next_count;
+        memcpy(ready, next_ready, (size_t)ready_count * sizeof(*ready));
+        seen_revision = revision;
+    }
+    if (badge_ready && !badge_uploaded) {
+        SDL_LockMutex(net.lock);
+        memcpy(pixels, profile->badge_pixels, sizeof(pixels));
+        SDL_UnlockMutex(net.lock);
+        SDL_Texture *updated_badge = view_upload_texture(SDL_PIXELFORMAT_BGR565,
+            PROFILE_BADGE_SIZE, PROFILE_BADGE_SIZE, pixels, PROFILE_BADGE_SIZE * sizeof(*pixels));
+        if (updated_badge) {
+            view_destroy_texture(badge_texture);
+            badge_texture = updated_badge;
+            badge_uploaded = 1;
+        }
+    }
+
+    if (photo_uploaded && profile_photo) {
+        SDL_Rect dest = {19, 66, 56, 56};
+        SDL_RenderCopy(renderer, profile_photo, NULL, &dest);
+    } else if (name[0]) draw_profile_avatar(&net, avatar_url, name, 19, 66, 56);
+    label(name[0] ? name : tr(loaded ? TEXT_STEAM_USER : TEXT_PROFILE_WAIT), 0, palette->ink, 92, 63, 205, 1);
+    if (location[0]) {
+        char *country = strrchr(location, ',');
+        if (country && country[1]) {
+            *country++ = 0;
+            while (*country == ' ') ++country;
+            label(location, 3, palette->accent, 92, 88, 205, 1);
+            label(country, 3, palette->accent, 92, 103, 205, 1);
+        } else label(!strcmp(location,"CZ") ? tr(TEXT_PROFILE_CZ) : location,
+            2, palette->accent, 92, 91, 205, 1);
+    }
+    if (loaded && level >= 0) draw_profile_level(level);
+    if (badge[0]) {
+        box(312, 99, 152, 33, palette->card, .89f);
+        if (badge_ready && badge_texture) {
+            SDL_Rect dst = {316, 102, 27, 27};
+            SDL_RenderCopy(renderer, badge_texture, NULL, &dst);
+        }
+        label(badge, 2, palette->ink, 348, 100, 111, 1);
+        if (xp[0]) label(xp, 3, palette->accent, 348, 115, 111, 1);
+    }
+
+    box(16, 136, 289, 46, palette->card, .89f);
+    label(tr(TEXT_PROFILE_GAMES), 2, palette->accent, 24, 136, 272, 1);
+    for (int i = 0; loaded && i < 2 && games[i].minutes; ++i) {
+        int y = 151 + i * 13;
+        char hours[20];
+        snprintf(hours, sizeof(hours), "%u h", games[i].minutes / 60);
+        label(games[i].name, 2, palette->ink, 24, y, 212, 1);
+        label(hours, 2, palette->accent, 246, y, 55, 1);
+    }
+
+    box(312, 136, 152, 127, palette->card, .89f);
+    label(tr(TEXT_PROFILE_STATS), 2, palette->accent, 320, 140, 136, 1);
+    static const TextKey stats[] = {TEXT_PROFILE_OWNED, TEXT_PROFILE_BADGES, TEXT_PROFILE_SCREENSHOTS};
+    int row = 0;
+    for (int i = 0; loaded && i < 3; ++i) {
+        if (values[i] < 0) continue;
+        char value[56];
+        snprintf(value, sizeof(value), "%s %d", tr(stats[i]), values[i]);
+        label(value, 2, palette->ink, 320, 162 + 18 * row++, 132, 1);
+    }
+
+    box(16, 186, 289, 77, palette->card, .89f);
+    label(tr(TEXT_PROFILE_CARDS), 2, palette->accent, 24, 186, 272, 1);
+    if (ready_count && next_count) {
+        SDL_Rect clip = {18, 202, 285, 61};
+        SDL_RenderSetClipRect(renderer, &clip);
+        const int pitch = 72;
+        unsigned travelled = (unsigned)(((uint64_t)(now - scroll_epoch) * 34 / 1000) % (ready_count * pitch));
+        int left = ready_count == 1 ? 125 : 18 - (int)(travelled % pitch);
+        int start = (int)(travelled / pitch);
+        int visible = ready_count == 1 ? 1 : 5;
+        int read_budget = 1;
+        for (int i = 0; i < (ready_count > 1 ? visible + 1 : visible); ++i) {
+            int index = ready[(start+i) % ready_count];
+            if (index >= cards) continue;
+            SDL_Rect source = art[index];
+            if (source.w <= 0 || source.h <= 0) continue;
+            float scale = SDL_min(66.f / source.w, 56.f / source.h);
+            int w = SDL_max(1, (int)(source.w * scale));
+            int h = SDL_max(1, (int)(source.h * scale));
+            SDL_Rect dest = {left + i * pitch + (pitch - w) / 2, 205 + (56 - h) / 2, w, h};
+            int slot = -1, oldest = 0;
+            for (int j = 0; j < CARD_TEXTURE_SLOTS; ++j) {
+                if (card_slots[j].index == index) { slot = j; break; }
+                if (card_slots[j].touch < card_slots[oldest].touch) oldest = j;
+            }
+            if (slot < 0 && read_budget) {
+                char url[420];
+                SDL_LockMutex(net.lock);
+                SDL_strlcpy(url, profile->card[index].url, sizeof(url));
+                SDL_UnlockMutex(net.lock);
+                static ProfileArtwork cached;
+                --read_budget;
+                if (image_store_read(folder, IMAGE_CARD, url, &cached, sizeof(cached))) {
+                    slot = oldest;
+                    card_slots[slot].index = -1;
+                    if (!card_slots[slot].texture)
+                        card_slots[slot].texture = view_create_texture(SDL_PIXELFORMAT_BGR565,
+                            SDL_TEXTUREACCESS_STREAMING, PROFILE_CARD_W, PROFILE_CARD_H);
+                    if (card_slots[slot].texture && !SDL_UpdateTexture(card_slots[slot].texture,
+                        NULL, cached.pixels, PROFILE_CARD_W*2)) card_slots[slot].index = index;
+                    else slot = -1;
+                }
+            }
+            if (slot >= 0) {
+                card_slots[slot].touch = ++card_clock;
+                if (i < visible) SDL_RenderCopy(renderer, card_slots[slot].texture, &source, &dest);
+            }
+        }
+        SDL_RenderSetClipRect(renderer, NULL);
+    } else label(tr(inventory < 0 ? TEXT_PROFILE_PRIVATE : inventory && !cards ? TEXT_PROFILE_EMPTY :
+        cards && !waiting ? TEXT_PROFILE_ART_FAILED : TEXT_PROFILE_WAIT), 2, palette->ink, 24, 222, 270, 1);
+}
+
+
 static void render(Uint32 now)
 {
     Uint32 started = SDL_GetTicks();
@@ -1076,12 +1348,14 @@ static void render(Uint32 now)
     palette = &palettes[extreme_saver ? 2 : theme];
     SDL_SetRenderDrawColor(renderer, palette->bg.r, palette->bg.g, palette->bg.b, 255);
     SDL_RenderClear(renderer);
-    label(tr(TEXT_FRIENDS), 0, palette->ink, 18, 12, 295, 1);
+    if (profile_tab) draw_profile_background(now);
+    label(tr(profile_tab ? TEXT_PROFILE_TITLE : TEXT_FRIENDS), 0, palette->ink, 18, 12, debug_is_pinned() && !debug_is_visible() && !modal_alpha ? 155 : 295, 1);
     char summary[64];
     if (pages() > 1) snprintf(summary, sizeof(summary), tr(TEXT_ONLINE_PAGE), count, page + 1, pages());
     else if (count) snprintf(summary, sizeof(summary), tr(TEXT_ONLINE_COUNT), count);
     else snprintf(summary, sizeof(summary), tr(TEXT_FRIENDSONLINE));
-    label(summary, 3, palette->accent, 19, 42, 136, 1);
+    label(profile_tab ? tr(TEXT_PROFILE_BACK) : summary, 3, palette->accent, 19, 42, 150, 1);
+    if (!profile_tab) label(tr(TEXT_PROFILE_NEXT), 3, palette->accent, 175, 42, 160, 1);
     draw_saver_spinner(now);
     box(365, 15, 99, 24, palette->button, 1);
     SDL_SetRenderDrawColor(renderer, palette->ink.r, palette->ink.g, palette->ink.b, 255);
@@ -1090,7 +1364,8 @@ static void render(Uint32 now)
     label(tr(TEXT_SETTINGS), 2, palette->ink, 386, 19, 74, 1);
     draw_system_status(now);
     Uint32 header_done = SDL_GetTicks();
-    if (!extreme_saver && !count) {
+    if (profile_tab) draw_profile(now);
+    else if (!extreme_saver && !count) {
         draw_status(status, 1, palette->ink, 20, 109, 438, 23, 1);
         if (!net.config.key[0] || !net.config.id[0])
             label(tr(TEXT_SETUP_HINT), 2, palette->accent, 20, 133, 438, 1);
@@ -1098,8 +1373,10 @@ static void render(Uint32 now)
         draw_rows(now);
     }
     Uint32 friends_done = SDL_GetTicks();
-    draw_download(now);
-    draw_game_notice(now);
+    if (!profile_tab) {
+        draw_download(now);
+        draw_game_notice(now);
+    }
     Uint32 ticker_done = SDL_GetTicks();
     if (modal_alpha > 0) view_text_budget(3);
     int offset = (int)((1 - modal_alpha) * 14 + 0.5f);
@@ -1151,15 +1428,16 @@ static void render(Uint32 now)
             note = tr(update_labels[SDL_AtomicGet(&net.update.state)]);
         }
         if (option_menu == OPTIONS_SAVER) {
-            static char current_clock[100];
+            static char target_clock[100], current_clock[100];
             static Uint32 clock_updated;
             if (!current_clock[0] || now - clock_updated >= 1000) {
+                snprintf(target_clock, sizeof(target_clock), tr(TEXT_SAVER_CLOCK_FMT), PANEL_EXTREME_CPU_MHZ);
                 snprintf(current_clock, sizeof(current_clock), tr(TEXT_SAVER_ACTUAL_FMT),
                     scePowerGetCpuClockFrequencyInt());
                 clock_updated = now;
             }
+            label(target_clock, 2, palette->ink, 58, 112 + offset, 360, modal_alpha);
             label(current_clock, 2, palette->accent, 58, 130 + offset, 360, modal_alpha);
-            note = option ? tr(TEXT_SAVER_CLOCK_APPLY) : "";
             if (!power_available) note = tr(TEXT_SAVER_UNAVAILABLE);
             else if (power_status & POWER_SAVER_ERROR) note = tr(TEXT_SAVER_FAILED);
         }
@@ -1179,11 +1457,11 @@ static void render(Uint32 now)
     }
     int level = effective_brightness();
     if (debug_is_visible()) debug_draw(&downloads, power_status, level, now);
-    else if (!modal_alpha) debug_draw_pinned_fps();
+    else if (!modal_alpha) debug_draw_pinned();
     if (!extreme_saver) status_notice_draw(now);
     if (level && level < 100 && !(power_status & POWER_DIMMED))
         box(0, 0, 480, 272, (SDL_Color){0, 0, 0, 255}, (100 - level) / 100.0f);
-    if (view_can_prepare_text() && !modal_alpha && !slide &&
+    if (!profile_tab && view_can_prepare_text() && !modal_alpha && !slide &&
         !debug_is_visible() && option_menu == OPTIONS_NONE)
         prepare_panel_text(now);
     Uint32 present_started = SDL_GetTicks();
@@ -1427,12 +1705,9 @@ int main(int argc, char **argv)
     if (!renderer) renderer = SDL_CreateRenderer(window, -1, 0);
     if (!renderer) fatal(SDL_GetError());
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    char font[420], regular[420], bold[420], japanese[420];
-    path(font, sizeof(font), "font.ttf");
-    path(regular, sizeof(regular), "MotivaSans-Regular.ttf");
-    path(bold, sizeof(bold), "MotivaSans-Bold.ttf");
-    path(japanese, sizeof(japanese), "font-ja.ttf");
-    if (!view_init(font, regular, bold, japanese)) fatal("Cannot read font.ttf.");
+    char font_folder[420];
+    path(font_folder, sizeof(font_folder), "BitmapFonts");
+    if (!view_init(font_folder)) fatal("Cannot read BitmapFonts. Copy the full test package.");
     notice_audio_init();
     SDL_AtomicSet(&net.refresh_interval, api_refresh_seconds);
     SDL_AtomicSet(&net.achievements_enabled, achievements_enabled);
@@ -1475,6 +1750,7 @@ int main(int argc, char **argv)
     Uint32 next_power = hold;
     Uint32 next_adjust = hold;
     while (!SDL_AtomicGet(&net.stop)) {
+        unsigned vblank = sceDisplayGetVcount();
         Uint32 frame_start = SDL_GetTicks();
         SDL_Event event;
         while (SDL_PollEvent(&event)) if (event.type == SDL_QUIT) SDL_AtomicSet(&net.stop, 1);
@@ -1511,13 +1787,8 @@ int main(int argc, char **argv)
             }
             if (option_menu == OPTIONS_API || option_menu == OPTIONS_BRIDGE) customize(push);
             else if (option_menu == OPTIONS_SAVER) {
-                if (push & (PSP_CTRL_UP | PSP_CTRL_DOWN)) option = !option;
-                if (option && (push & PSP_CTRL_LEFT) && draft_saver_clock > PANEL_SAVER_CLOCK_MIN) --draft_saver_clock;
-                if (option && (push & PSP_CTRL_RIGHT) && draft_saver_clock + 1 < PANEL_SAVER_CLOCK_COUNT)
-                    ++draft_saver_clock;
                 if (push & PSP_CTRL_CROSS) {
-                    if (option) saver_clock = draft_saver_clock;
-                    else set_extreme_saver(!extreme_saver);
+                    set_extreme_saver(!extreme_saver);
                     next_power = now;
                 }
             }
@@ -1624,20 +1895,33 @@ int main(int argc, char **argv)
                         break;
                     case EXTREME_SAVER:
                         option_menu = OPTIONS_SAVER;
-                        draft_saver_clock = saver_clock;
                         option = 0;
                         break;
                 }
             }
         } else {
-            if (!extreme_saver && (push & PSP_CTRL_CROSS)) {
+            if ((push & PSP_CTRL_CROSS) &&
+                (debug_is_pinned() || extreme_saver || network_online(&net))) {
+                debug_toggle_pinned();
+            } else if (push & PSP_CTRL_CROSS) {
                 if (!net.config.key[0] || !net.config.id[0]) {
                     settings = 1; selection = API_SETTINGS; option_menu = OPTIONS_API; option = API_KEY;
                 } else if (SDL_AtomicGet(&net.wifi_selected)) start_network(0);
                 else start_saved_network();
             }
-            if (push & (PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER)) begin_slide(-1);
-            if (push & (PSP_CTRL_RIGHT | PSP_CTRL_RTRIGGER)) begin_slide(1);
+            if ((push & PSP_CTRL_RTRIGGER) && !profile_tab) {
+                if (slide) finish_slide(SDL_GetTicks());
+                profile_tab = 1;
+                SDL_AtomicSet(&net.profile_visible, 1);
+                if (!worker && !extreme_saver) start_saved_network();
+            } else if ((push & PSP_CTRL_LTRIGGER) && profile_tab) {
+                profile_tab = 0;
+                SDL_AtomicSet(&net.profile_visible, 0);
+                hold = SDL_GetTicks();
+            } else if (!profile_tab) {
+                if (push & PSP_CTRL_LEFT) begin_slide(-1);
+                if (push & PSP_CTRL_RIGHT) begin_slide(1);
+            }
         }
         Uint32 input_done = SDL_GetTicks();
         sync_data();
@@ -1660,7 +1944,7 @@ int main(int argc, char **argv)
         log_charge_state(now);
         if (slide) {
             if (progress(now, ROWS - 1) >= 1) finish_slide(now);
-        } else if (!settings && pages() > 1 &&
+        } else if (!profile_tab && !settings && pages() > 1 &&
             now - hold >= (Uint32)page_seconds * 1000) begin_slide(1);
         debug_frame(now);
         Uint32 draw_started = SDL_GetTicks();
@@ -1679,6 +1963,10 @@ int main(int argc, char **argv)
             configure_account(1);
         }
 #endif
+        // Present usually waits for one vblank. Pace against the counter to
+        // wait only for the remaining refresh when the frame finished early.
+        for (int wait = 0; wait < 2 && sceDisplayGetVcount() - vblank < 2; ++wait)
+            if (sceDisplayWaitVblankStartCB() < 0) break;
     }
     SDL_AtomicSet(&net.stop, 1);
     notice_audio_close();

@@ -11,6 +11,8 @@ void debug_frame(Uint32 now);
 void debug_traffic(Uint64 received, Uint64 sent);
 void debug_error(DebugChannel channel, const char *message);
 void debug_draw(Downloads *downloads, unsigned power, int brightness, Uint32 now);
-void debug_draw_pinned_fps(void);
+void debug_toggle_pinned(void);
+int debug_is_pinned(void);
+void debug_draw_pinned(void);
 
 #endif

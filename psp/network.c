@@ -1,3 +1,5 @@
+#include "memory_profile.h"
+#include "image_store.h"
 #include "locale.h"
 #include "network.h"
 #include <SDL_image.h>
@@ -66,22 +68,40 @@ static int oldest_avatar(Network *net)
     return oldest;
 }
 
-static int decode_avatar(const Body *body, Uint32 *pixels)
+static int decode_avatar(const Body *body, Uint16 *pixels, int size)
 {
+    MEMORY_SCOPE(MEM_IMAGE);
     if (!body->size) return 0;
     SDL_RWops *input = SDL_RWFromConstMem(body->data, (int)body->size);
     SDL_Surface *image = input ? IMG_Load_RW(input, 1) : NULL;
     if (!image) return 0;
-    SDL_Surface *rgba = SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_ABGR8888, 0);
+    int ok = 0;
+    if (image->w == size && image->h == size) {
+        SDL_Surface *target = SDL_CreateRGBSurfaceWithFormatFrom(pixels, size, size, 16,
+            size * sizeof(*pixels), SDL_PIXELFORMAT_ABGR4444);
+        SDL_SetSurfaceBlendMode(image, SDL_BLENDMODE_NONE);
+        ok = target && SDL_BlitSurface(image, NULL, target, NULL) == 0;
+        if (target) SDL_FreeSurface(target);
+    } else {
+        SDL_Surface *scaled = SDL_CreateRGBSurfaceWithFormat(0, size, size, 32, SDL_PIXELFORMAT_ABGR8888);
+        SDL_SetSurfaceBlendMode(image, SDL_BLENDMODE_NONE);
+        ok = scaled && SDL_BlitScaled(image, NULL, scaled, NULL) == 0 &&
+            SDL_ConvertPixels(size, size, SDL_PIXELFORMAT_ABGR8888, scaled->pixels, scaled->pitch,
+                SDL_PIXELFORMAT_ABGR4444, pixels, size * sizeof(*pixels)) == 0;
+        if (scaled) SDL_FreeSurface(scaled);
+    }
     SDL_FreeSurface(image);
-    if (!rgba) return 0;
-    SDL_Surface *target = SDL_CreateRGBSurfaceWithFormatFrom(pixels, AVATAR_TEXTURE_SIZE,
-        AVATAR_TEXTURE_SIZE, 32, AVATAR_TEXTURE_SIZE * sizeof(*pixels), SDL_PIXELFORMAT_ABGR8888);
-    SDL_SetSurfaceBlendMode(rgba, SDL_BLENDMODE_NONE);
-    int ok = target && SDL_BlitScaled(rgba, NULL, target, NULL) == 0;
-    if (target) SDL_FreeSurface(target);
-    SDL_FreeSurface(rgba);
     return ok;
+}
+
+static int migrate_avatar(const char *folder, const char *url, Uint16 *pixels)
+{
+    Uint32 old[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
+    if (!image_store_read(folder, IMAGE_FRIEND, url, old, sizeof(old))) return 0;
+    int size = AVATAR_TEXTURE_SIZE;
+    return SDL_ConvertPixels(size, size, SDL_PIXELFORMAT_ABGR8888, old, size * sizeof(*old),
+        SDL_PIXELFORMAT_ABGR4444, pixels, size * sizeof(*pixels)) == 0 &&
+        image_store_write(folder, IMAGE_FRIEND, url, pixels, (size_t)size * size * sizeof(*pixels));
 }
 
 static void fetch_one_avatar(Network *net, CURL *curl)
@@ -95,8 +115,9 @@ static void fetch_one_avatar(Network *net, CURL *curl)
     int saver = SDL_AtomicGet(&net->saver);
     int pending = saver ? net->notice_count : 0;
     int rows = ROWS;
-    for (int i = -1; i < pending + rows + icons; ++i) {
-        const char *wanted = i < 0 ? net->notice_avatar :
+    for (int i = -2; i < pending + rows + icons; ++i) {
+        const char *wanted = i == -2 ? (SDL_AtomicGet(&net->profile_visible) ? net->profile.player.avatar : "") :
+            i < 0 ? net->notice_avatar :
             i < pending ? net->notices[(net->notice_head + i) % GAME_NOTICE_MAX].avatar :
             i < pending + rows ? net->wanted[i - pending] :
             net->achievements[i - pending - rows].icon;
@@ -104,7 +125,7 @@ static void fetch_one_avatar(Network *net, CURL *curl)
         int index = find_avatar(net, wanted);
         if (index >= 0) {
             net->avatars[index].touch = ++net->clock;
-            if (net->avatars[index].ready || !SDL_TICKS_PASSED(now,
+            if (!SDL_TICKS_PASSED(now,
                 net->avatars[index].retry_after)) continue;
         }
         if (!url[0] && steam_image_ready(wanted)) snprintf(url, sizeof(url), "%s", wanted);
@@ -112,31 +133,30 @@ static void fetch_one_avatar(Network *net, CURL *curl)
     SDL_UnlockMutex(net->lock);
     if (!url[0]) return;
 
-    Body body = {0};
-    steam_avatar(curl, url, &body);
-    Uint32 started = SDL_GetTicks();
-    Uint32 pixels[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
-    int ready = decode_avatar(&body, pixels);
-    Uint32 elapsed = SDL_GetTicks() - started;
-    if (body.size && (!ready || elapsed >= 12))
-        diagnostic_log_event("image prepare ok=%d bytes=%u ms=%u", ready,
-            (unsigned)body.size, (unsigned)elapsed);
-    free(body.data);
+    Uint16 pixels[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
+    int ready = image_store_read(net->update.folder, IMAGE_FRIEND, url, pixels, sizeof(pixels));
+    if (!ready) ready = migrate_avatar(net->update.folder, url, pixels);
+    if (!ready) {
+        Body body = {0};
+        steam_avatar(curl, url, &body);
+        Uint32 started = SDL_GetTicks();
+        ready = decode_avatar(&body, pixels, AVATAR_TEXTURE_SIZE);
+        if (ready) ready = image_store_write(net->update.folder, IMAGE_FRIEND, url, pixels, sizeof(pixels));
+        Uint32 elapsed = SDL_GetTicks() - started;
+        if (body.size && (!ready || elapsed >= 12))
+            diagnostic_log_event("image cache ok=%d bytes=%u ms=%u", ready,
+                (unsigned)body.size, (unsigned)elapsed);
+        free(body.data);
+    }
     next_fetch = SDL_GetTicks() + 500;
     SDL_LockMutex(net->lock);
     int index = find_avatar(net, url);
     if (index < 0) index = oldest_avatar(net);
     AvatarCache *slot = &net->avatars[index];
-    if (!ready && slot->ready) {
-        next_fetch = SDL_GetTicks() + 3000;
-        SDL_UnlockMutex(net->lock);
-        return;
-    }
     slot->attempted = 1;
     slot->touch = ++net->clock;
-    slot->retry_after = SDL_GetTicks() + (steam_image_ready(url) ? 60000 : 30000);
+    slot->retry_after = SDL_GetTicks() + (ready ? 300000 : steam_image_ready(url) ? 60000 : 30000);
     slot->ready = ready;
-    if (ready) memcpy(slot->pixels, pixels, sizeof(pixels));
     snprintf(slot->url, sizeof(slot->url), "%s", url);
     SDL_UnlockMutex(net->lock);
 }
@@ -262,6 +282,70 @@ static void queue_game_notices(Network *net, const Friend *list, int count)
         snprintf(net->notices[index].avatar, sizeof(net->notices[index].avatar), "%s", current->avatar);
         net->notice_count++;
     }
+}
+
+static int update_profile(Network *net, CURL *curl)
+{
+    static SteamProfile pending;
+    static int revision = -1, stage;
+    if (!SDL_AtomicGet(&net->profile_visible) || SDL_AtomicGet(&net->saver) || !network_online(net)) return 0;
+    SDL_LockMutex(net->lock);
+    int current = net->config_revision;
+    Config account = net->config;
+    SDL_UnlockMutex(net->lock);
+    if (!account.id[0] || !account.key[0]) return 0;
+    if (revision != current) {
+        revision = current;
+        stage = 0;
+        memset(&pending, 0, sizeof(pending));
+        pending.level = pending.games = pending.badges = pending.screenshots = -1;
+    }
+    enum { PROFILE_PAGE = 5, PROFILE_BADGE, PROFILE_INVENTORY, PROFILE_FIRST_CARD };
+    if (stage >= PROFILE_FIRST_CARD + pending.cards) return 0;
+    char profile_cert[420];
+    snprintf(profile_cert, sizeof(profile_cert), "%s/profile-ca.pem", net->update.folder);
+    if (stage == 1) {
+        Body body = {0};
+        if (pending.avatar_medium[0] && steam_avatar(curl, pending.avatar_medium, &body))
+            pending.avatar_ready = decode_avatar(&body, pending.avatar_pixels, PROFILE_AVATAR_SIZE);
+        free(body.data);
+    } else if (stage < PROFILE_PAGE) {
+        steam_profile_stage(curl, &account, &pending, stage ? stage - 1 : 0);
+        pending.loaded = 1;
+    } else if (stage == PROFILE_PAGE) {
+        steam_profile_page(&account, profile_cert, &pending);
+    } else if (stage == PROFILE_BADGE && pending.badge_url[0]) {
+        pending.badge_ready = steam_profile_badge(profile_cert, pending.badge_url, pending.badge_pixels);
+    } else if (stage == PROFILE_INVENTORY) {
+        pending.inventory = steam_profile_inventory(&account, profile_cert, &pending) ? 1 : -1;
+    } else if (stage >= PROFILE_FIRST_CARD) {
+        static ProfileArtwork art;
+        ProfileCard *card = &pending.card[stage - PROFILE_FIRST_CARD];
+        int ready = steam_profile_card(profile_cert, net->update.folder, card->url, &art);
+        card->ready = ready ? 1 : -1;
+        if (ready) {
+            card->art_x = art.art_x;
+            card->art_y = art.art_y;
+            card->art_w = art.art_w;
+            card->art_h = art.art_h;
+        }
+    }
+    ++stage;
+    SDL_LockMutex(net->lock);
+    if (revision == net->config_revision) {
+        // Publish card metadata only after its artwork is available on the Memory Stick.
+        memcpy(&net->profile, &pending, offsetof(SteamProfile, card));
+        if (stage == PROFILE_FIRST_CARD) {
+            for (int i = 0; i < pending.cards; ++i)
+                net->profile.card[i] = pending.card[i];
+        } else if (stage > PROFILE_FIRST_CARD) {
+            int index = stage - PROFILE_FIRST_CARD - 1;
+            net->profile.card[index] = pending.card[index];
+        }
+        ++net->profile_revision;
+    }
+    SDL_UnlockMutex(net->lock);
+    return 1;
 }
 
 int network_run(void *data)
@@ -441,7 +525,8 @@ int network_run(void *data)
             next_refresh = last_refresh + retry;
         }
         int more_achievements = 0;
-        if (allow_extras && network_online(net))
+        int profile_work = update_profile(net, curl);
+        if (!profile_work && allow_extras && network_online(net))
             more_achievements = refresh_achievements(net, curl, SDL_GetTicks());
         if (saver && !more_achievements) SDL_AtomicSet(&net->saver_receiving, 0);
         if (allow_extras && images && network_online(net)) fetch_one_avatar(net, images);

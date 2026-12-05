@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 internal static class BridgeUpdater
 {
-    internal const string VersionText = "1.1.0";
+    internal const string VersionText = "1.5.0";
     private const string Api = "https://api.github.com/repos/skoleton/Steam-Panel-PSP/releases/latest";
     private const string AssetRoot = "https://github.com/skoleton/Steam-Panel-PSP/releases/download/";
     private const int Limit = 16 * 1024 * 1024;
@@ -197,7 +197,7 @@ internal static class BridgeUpdater
             Verify(replacement, digest);
             File.Replace(replacement, live, backup);
             replaced = true;
-            using (Process.Start(live)) { }
+            using (Process.Start(new ProcessStartInfo(live, "--tray") { UseShellExecute = false })) { }
             try { File.Delete(next); } catch (IOException) { }
         }
         catch (Exception e)
@@ -206,7 +206,7 @@ internal static class BridgeUpdater
             if (parentExited) {
                 try {
                     if (replaced) File.Replace(backup, live, null);
-                    using (Process.Start(live)) { }
+                    using (Process.Start(new ProcessStartInfo(live, "--tray") { UseShellExecute = false })) { }
                 }
                 catch (Exception restartError) { error += "\n" + restartError.Message; }
             }

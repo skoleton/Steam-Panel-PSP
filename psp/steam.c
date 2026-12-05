@@ -1,5 +1,7 @@
+#include "memory_profile.h"
 #include "locale.h"
 #include "steam.h"
+#include "profile.h"
 #include "cJSON.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
@@ -29,6 +31,13 @@ static SteamProgress request_progress;
 static void *progress_data;
 static curl_xferinfo_callback cancelled;
 static int transport_error, saver_transport;
+static SDL_atomic_t transferring, transfer_ended;
+
+int steam_transfer_active(void)
+{
+    Uint32 ended = (Uint32)SDL_AtomicGet(&transfer_ended);
+    return SDL_AtomicGet(&transferring) || (ended && SDL_GetTicks() - ended < 1500);
+}
 
 void steam_set_saver_transport(int enabled)
 {
@@ -197,6 +206,7 @@ static CURLcode perform_request(CURL *curl, CURLM **pool, Uint32 timeout)
     CURLM *multi = *pool;
     if (!multi || curl_multi_add_handle(multi, curl) != CURLM_OK)
         return CURLE_FAILED_INIT;
+    SDL_AtomicSet(&transferring, 1);
     CURLcode result = CURLE_OPERATION_TIMEDOUT;
     Uint32 deadline = SDL_GetTicks() + timeout;
     while (!SDL_TICKS_PASSED(SDL_GetTicks(), deadline)) {
@@ -218,6 +228,8 @@ static CURLcode perform_request(CURL *curl, CURLM **pool, Uint32 timeout)
         SDL_Delay(12);
     }
     curl_multi_remove_handle(multi, curl);
+    SDL_AtomicSet(&transfer_ended, (int)SDL_GetTicks());
+    SDL_AtomicSet(&transferring, 0);
     return result;
 }
 
@@ -556,6 +568,7 @@ void steam_curl_options(CURL *curl, const char *cert, void *data, curl_xferinfo_
 
 static int request(CURL *curl, const char *url, Body *body, char *error, size_t cap, long *response_status)
 {
+    MEMORY_SCOPE(MEM_HTTPS);
     if (response_status) *response_status = 0;
     Uint32 started = SDL_GetTicks();
     if (cancelled(progress_data, 0, 0, 0, 0)) {
@@ -747,6 +760,7 @@ discard:
 
 static cJSON *json_request(CURL *curl, const char *url, char *error, size_t cap)
 {
+    MEMORY_SCOPE(MEM_JSON);
     Body body = { .limit = MAX_RESPONSE };
     if (!request(curl, url, &body, error, cap, NULL)) return NULL;
     cJSON *json = body.data ? cJSON_ParseWithLength((const char *)body.data, body.size) : NULL;
@@ -895,8 +909,9 @@ static size_t update_write(char *data, size_t size, size_t count, void *state)
     return transfer->status == 200 ? transfer->writer(data, size, count, transfer->target) : size * count;
 }
 
-int steam_update_https(const char *url, const char *cert, curl_write_callback writer, void *target)
+static int external_https(const char *url, const char *cert, curl_write_callback writer, void *target, int community)
 {
+    MEMORY_SCOPE(MEM_HTTPS);
     char address[2048];
     if (SDL_strlcpy(address, url, sizeof(address)) >= sizeof(address)) return 0;
     CURL *curl = curl_easy_init();
@@ -912,8 +927,8 @@ int steam_update_https(const char *url, const char *cert, curl_write_callback wr
     curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "Steam-Panel-PSP-Updater/1.0");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 12000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 180000L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, community ? 4500L : 12000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, community ? 6000L : 180000L);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, update_header);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &transfer);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, update_write);
@@ -927,9 +942,14 @@ int steam_update_https(const char *url, const char *cert, curl_write_callback wr
         char host[48], entry[72];
         if (!path || sizeof(host) <= (size_t)(path - host_start)) break;
         snprintf(host, sizeof(host), "%.*s", (int)(path - host_start), host_start);
-        if (strcmp(host, "api.github.com") && strcmp(host, "github.com") &&
+        if (community ? (strcmp(host, "steamcommunity.com") &&
+            strcmp(host, "community.akamai.steamstatic.com") && strcmp(host, "community.fastly.steamstatic.com") &&
+            strcmp(host, "cdn.akamai.steamstatic.com") && strcmp(host, "cdn.fastly.steamstatic.com") &&
+            strcmp(host, "shared.akamai.steamstatic.com") && strcmp(host, "shared.fastly.steamstatic.com") &&
+            strcmp(host, "cdn.cloudflare.steamstatic.com") && strcmp(host, "shared.cloudflare.steamstatic.com")) :
+            (strcmp(host, "api.github.com") && strcmp(host, "github.com") &&
             strcmp(host, "release-assets.githubusercontent.com") &&
-            strcmp(host, "objects.githubusercontent.com")) break;
+            strcmp(host, "objects.githubusercontent.com"))) break;
         Uint32 started = SDL_GetTicks();
         int slot = resolve_host(host, 0, entry, sizeof(entry));
         Uint32 resolved = SDL_GetTicks();
@@ -943,7 +963,7 @@ int steam_update_https(const char *url, const char *cert, curl_write_callback wr
         curl_easy_setopt(curl, CURLOPT_URL, address);
         transfer.status = 0;
         details[0] = 0;
-        CURLcode code = perform_request(curl, &pool, 180000);
+        CURLcode code = perform_request(curl, &pool, community ? 6000 : 180000);
         curl_off_t tcp = 0, tls_ready = 0, first_byte = 0;
         long os_error = 0, verify = 0;
         curl_easy_getinfo(curl, CURLINFO_CONNECT_TIME_T, &tcp);
@@ -954,8 +974,8 @@ int steam_update_https(const char *url, const char *cert, curl_write_callback wr
         curl_easy_setopt(curl, CURLOPT_RESOLVE, NULL);
         curl_slist_free_all(resolve);
         const unsigned char *ip = (const unsigned char *)&dns[slot].address.s_addr;
-        diagnostic_log_event("update HTTPS host=%s ip=%u.%u.%u.%u http=%ld curl=%d dns_ms=%u elapsed_ms=%u tcp_us=%u tls_us=%u ttfb_us=%u",
-            host, (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
+        diagnostic_log_event("%s HTTPS host=%s ip=%u.%u.%u.%u http=%ld curl=%d dns_ms=%u elapsed_ms=%u tcp_us=%u tls_us=%u ttfb_us=%u",
+            community ? "profile" : "update", host, (unsigned)ip[0], (unsigned)ip[1], (unsigned)ip[2], (unsigned)ip[3],
             transfer.status, (int)code, (unsigned)(resolved - started), (unsigned)(SDL_GetTicks() - resolved),
             (unsigned)tcp, (unsigned)(tls_ready > tcp ? tls_ready - tcp : 0), (unsigned)first_byte);
         if (code != CURLE_OK)
@@ -971,6 +991,66 @@ int steam_update_https(const char *url, const char *cert, curl_write_callback wr
     curl_easy_cleanup(curl);
     if (pool) curl_multi_cleanup(pool);
     return ok;
+}
+
+int steam_update_https(const char *url, const char *cert, curl_write_callback writer, void *target)
+{
+    return external_https(url, cert, writer, target, 0);
+}
+
+int steam_community_https(const char *url, const char *cert, curl_write_callback writer, void *target)
+{
+    return external_https(url, cert, writer, target, 1);
+}
+
+int steam_profile_stage(CURL *curl, const Config *config, SteamProfile *out, int stage)
+{
+    char url[260];
+    static const char *routes[] = { HOST "GetPlayerSummaries/v2/?key=%s&steamids=%s",
+        "https://" STEAM_HOST "/IPlayerService/GetSteamLevel/v1/?key=%s&steamid=%s",
+        "https://" STEAM_HOST "/IPlayerService/GetOwnedGames/v1/?key=%s&steamid=%s&include_appinfo=1",
+        "https://" STEAM_HOST "/IPlayerService/GetBadges/v1/?key=%s&steamid=%s" };
+    if (stage < 0 || stage >= (int)SDL_arraysize(routes)) return 0;
+    snprintf(url, sizeof(url), routes[stage], config->key, config->id);
+    cJSON *json = json_request(curl, url, NULL, 0);
+    if (!json) return 0;
+    cJSON *response = cJSON_GetObjectItemCaseSensitive(json, "response");
+    if (stage == 0) {
+        cJSON *player = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(response, "players"), 0);
+        copy_text(out->player.name, sizeof(out->player.name), cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(player, "personaname")));
+        copy_text(out->player.game, sizeof(out->player.game), cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(player, "gameextrainfo")));
+        const char *country = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(player, "loccountrycode"));
+        if (country && strlen(country) == 2 && !out->location[0])
+            copy_text(out->location, sizeof(out->location), country);
+        copy_text(out->player.avatar, sizeof(out->player.avatar), cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(player, "avatar")));
+        copy_text(out->avatar_medium, sizeof(out->avatar_medium),
+            cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(player, "avatarmedium")));
+    } else if (stage == 1) {
+        cJSON *level = cJSON_GetObjectItemCaseSensitive(response, "player_level");
+        if (cJSON_IsNumber(level)) out->level = level->valueint;
+    } else if (stage == 2) {
+        cJSON *count = cJSON_GetObjectItemCaseSensitive(response, "game_count");
+        if (cJSON_IsNumber(count)) out->games = count->valueint;
+        cJSON *game;
+        cJSON_ArrayForEach(game, cJSON_GetObjectItemCaseSensitive(response, "games")) {
+            const char *name = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(game, "name"));
+            cJSON *time = cJSON_GetObjectItemCaseSensitive(game, "playtime_forever");
+            if (!name || !cJSON_IsNumber(time) || time->valueint <= 0) continue;
+            unsigned minutes = (unsigned)time->valueint;
+            for (int i = 0; i < PROFILE_GAMES; ++i) {
+                if (minutes <= out->top[i].minutes) continue;
+                memmove(out->top + i + 1, out->top + i, (PROFILE_GAMES - i - 1) * sizeof(*out->top));
+                out->top[i].minutes = minutes;
+                copy_text(out->top[i].name, sizeof(out->top[i].name), name);
+                break;
+            }
+        }
+    } else {
+        cJSON *badges = cJSON_GetObjectItemCaseSensitive(response, "badges");
+        if (cJSON_IsArray(badges)) out->badges = cJSON_GetArraySize(badges);
+    }
+    cJSON_Delete(json);
+    return 1;
 }
 
 int steam_achievement_games(CURL *curl, const Config *config, AchievementGame *games)

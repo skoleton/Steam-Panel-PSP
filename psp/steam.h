@@ -51,9 +51,11 @@ int steam_achievement_games(CURL *curl, const Config *config, AchievementGame *g
 int steam_achievement_game(CURL *curl, const Config *config, const AchievementGame *game,
     SteamAchievement *entries, int *count, const SteamAchievement *cached, int cached_count);
 void steam_reset_network(void);
+int steam_transfer_active(void);
 void steam_set_saver_transport(int enabled);
 int steam_image_ready(const char *url);
 int steam_update_https(const char *url, const char *cert, curl_write_callback writer, void *target);
+int steam_community_https(const char *url, const char *cert, curl_write_callback writer, void *target);
 void steam_rate_file(const char *path);
 void steam_curl_options(CURL *curl, const char *cert, void *data, curl_xferinfo_callback cancel,
     SteamProgress progress);

@@ -1,3 +1,4 @@
+#include "image_store.h"
 #include "downloads.h"
 #include "debug_info.h"
 #include "locale.h"
@@ -246,7 +247,12 @@ static int fetch_achievement_page(Network *net, const char *code, int page, int 
     return 1;
 }
 
-static int fetch_achievement_icon(Network *net, const char *code, int revision, int index, AchievementIcon *icon)
+void bridge_icon_key(const Achievement *entry, char key[220])
+{
+    snprintf(key, 220, "%u:%s%s", (unsigned)strlen(entry->game), entry->game, entry->title);
+}
+
+static int fetch_achievement_icon(Network *net, const char *code, int revision, int index, unsigned char *pixels)
 {
     char request[48] = "SPDI1 ";
     for (int i = 0; i < 24; ++i) request[6+i] = (char)tolower((unsigned char)code[8+i]);
@@ -255,10 +261,9 @@ static int fetch_achievement_icon(Network *net, const char *code, int revision, 
     int size = exchange(net, code, request, length, reply, sizeof(reply), 100, NULL);
     int prefix = snprintf(header, sizeof(header), "SPDI1 %d %d\n", revision, index);
     if (size < prefix || memcmp(reply, header, prefix)) return 0;
-    if (size == prefix) { icon->state = -1; return 1; }
+    if (size == prefix) return -1;
     if (size != prefix + ACHIEVEMENT_ICON_BYTES) return 0;
-    memcpy(icon->pixels, reply+prefix, sizeof(icon->pixels));
-    icon->state = 1;
+    memcpy(pixels, reply + prefix, ACHIEVEMENT_ICON_BYTES);
     return 1;
 }
 
@@ -425,11 +430,20 @@ int download_run(void *data)
                 int ready = entry->state > 0;
                 int waiting = entry->retry_after && !SDL_TICKS_PASSED(started, entry->retry_after);
                 int generation = downloads->icon_generation;
+                char key[220];
+                bridge_icon_key(&downloads->achievements[index], key);
                 SDL_UnlockMutex(downloads->lock);
                 if (ready || waiting) continue;
                 ++requested;
                 AchievementIcon icon = {0};
-                int received = fetch_achievement_icon(net, code, icon_revision, index, &icon);
+                unsigned char pixels[ACHIEVEMENT_ICON_BYTES];
+                const char *folder = net->update.folder;
+                int received = 1;
+                icon.state = image_store_read(folder, IMAGE_BRIDGE, key, pixels, sizeof(pixels));
+                if (!icon.state) {
+                    received = fetch_achievement_icon(net, code, icon_revision, index, pixels);
+                    if (received > 0) icon.state = image_store_write(folder, IMAGE_BRIDGE, key, pixels, sizeof(pixels));
+                }
                 SDL_LockMutex(downloads->lock);
                 if (revision == downloads->revision && generation == downloads->icon_generation) {
                     if (received && icon.state > 0) {

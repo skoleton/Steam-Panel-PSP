@@ -25,51 +25,59 @@ static unsigned read_charger(void)
         (((unsigned)status << POWER_CHARGE_RAW_SHIFT) & POWER_CHARGE_RAW_MASK);
 }
 
-static unsigned update_saver(int target, u32 now)
+static unsigned update_clock_and_leds(int target, int saver, int idle, u32 now)
 {
     enum { LED_COUNT = 3 };
-    static int previous_target, original_cpu, changed_cpu;
+    static int previous_target, previous_saver, previous_idle, original_cpu, original_bus, changed_cpu;
     static unsigned led_mask, result;
     static u32 applied_at;
+    if (target == previous_target && saver == previous_saver && idle == previous_idle &&
+        now - applied_at < 1000000) return result;
+    previous_target = target;
+    previous_saver = saver;
+    previous_idle = idle;
+    applied_at = now;
+    result = 0;
+    int bus = idle ? scePowerGetBusClockFrequencyInt() : 0;
     if (!target) {
-        result = 0;
         if (changed_cpu) {
             if (scePowerSetCpuClockFrequency(original_cpu) >= 0) changed_cpu = 0;
             else result = POWER_SAVER_ERROR;
         }
         if (!changed_cpu) original_cpu = 0;
-        for (int led = 0; led < LED_COUNT; ++led) {
-            unsigned bit = 1u << led;
-            if (!(led_mask & bit)) continue;
-            if (sceSysconCtrlLED(led, 1) >= 0) led_mask &= ~bit;
-            else result = POWER_SAVER_ERROR;
-        }
-        previous_target = 0;
-        return result;
+    } else {
+        int cpu = scePowerGetCpuClockFrequencyInt();
+        if (cpu > 0) {
+            if (!original_cpu) original_cpu = cpu;
+            int desired = saver || target < original_cpu ? target : original_cpu;
+            if (cpu < desired - 1 || cpu > desired + 1) {
+                if (scePowerSetCpuClockFrequency(desired) < 0) result = POWER_SAVER_ERROR;
+                else {
+                    changed_cpu = 1;
+                    int actual = scePowerGetCpuClockFrequencyInt();
+                    if (actual < desired - 1 || actual > desired + 1) result = POWER_SAVER_ERROR;
+                }
+            }
+        } else result = POWER_SAVER_ERROR;
     }
 
-    if (target == previous_target && now - applied_at < 1000000) return result;
-    previous_target = target;
-    applied_at = now;
-    result = 0;
-    int cpu = scePowerGetCpuClockFrequencyInt();
-    if (cpu > 0) {
-        if (!original_cpu) original_cpu = cpu;
-        int desired = target == panel_saver_clock(PANEL_SAVER_NETWORK_CLOCK) ? target :
-            target < original_cpu ? target : original_cpu;
-        if (cpu < desired - 1 || cpu > desired + 1) {
-            if (scePowerSetCpuClockFrequency(desired) < 0) result = POWER_SAVER_ERROR;
-            else {
-                changed_cpu = 1;
-                int actual = scePowerGetCpuClockFrequencyInt();
-                if (actual < desired - 1 || actual > desired + 1) result = POWER_SAVER_ERROR;
-            }
+    if (idle) {
+        if (bus > 111) {
+            if (!original_bus) original_bus = bus;
+            if (scePowerSetBusClockFrequency(111) < 0) result = POWER_SAVER_ERROR;
         }
-    } else result = POWER_SAVER_ERROR;
+    } else if (original_bus) {
+        if (scePowerSetBusClockFrequency(original_bus) >= 0) original_bus = 0;
+        else result = POWER_SAVER_ERROR;
+    }
+
     // Firmware can re-enable LEDs on resume or after a power cable change.
     for (int led = 0; led < LED_COUNT; ++led) {
-        if (sceSysconCtrlLED(led, 0) >= 0) led_mask |= 1u << led;
-        else result = POWER_SAVER_ERROR;
+        unsigned bit = 1u << led;
+        if (!saver && !(led_mask & bit)) continue;
+        if (sceSysconCtrlLED(led, !saver) < 0) result = POWER_SAVER_ERROR;
+        else if (saver) led_mask |= bit;
+        else led_mask &= ~bit;
     }
     return result;
 }
@@ -195,7 +203,7 @@ static int power_worker(SceSize size, void *arg)
         u32 now = sceKernelGetSystemTimeLow();
         if (!received && now - last_pulse < 3500000) continue;
         if (!received || (command & POWER_RELEASE)) {
-            status = update_charge(0, 0, 0) | update_saver(0, now);
+            status = update_charge(0, 0, 0) | update_clock_and_leds(0, 0, 0, now);
             set_brightness(0);
             last_target = 0;
             last_saver = 0;
@@ -216,8 +224,9 @@ static int power_worker(SceSize size, void *arg)
             recently_resumed = 0;
         if (recently_resumed && !status) status |= POWER_CHARGE_RESUMING;
         status |= charger_flags;
-        unsigned index = (command >> POWER_SAVER_CLOCK_SHIFT) & POWER_SAVER_CLOCK_MASK;
-        status |= update_saver(last_saver ? panel_saver_clock(index) : 0, now);
+        int idle = !last_saver && (command & POWER_IDLE_CLOCK);
+        int target = last_saver ? PANEL_EXTREME_CPU_MHZ : idle ? 222 : 0;
+        status |= update_clock_and_leds(target, last_saver, idle, now);
         status |= native_reset ? POWER_SYSTEM_RESET : set_brightness(last_target);
         sceKernelClearEventFlag(events.status, 0);
         sceKernelSetEventFlag(events.status, POWER_READY | status);

@@ -8,7 +8,8 @@
 #include <psputility_osk.h>
 #include <string.h>
 
-static unsigned int draw_list[0x8000] __attribute__((aligned(64)));
+// This list only clears the screen. The utility draws its own dialog after it.
+static unsigned int draw_list[1024] __attribute__((aligned(64)));
 
 static void init_common(pspUtilityDialogCommon *common, int size)
 {

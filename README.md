@@ -1,27 +1,38 @@
 # Steam Panel for PSP
 
-Steam Panel gives a PSP a dedicated screen for Steam friends, the games they are playing, and recent achievements. The optional Windows companion, **SteamPSPBridge**, adds live download progress, speed, and remaining time over the local network.
+Steam Panel gives a PSP a dedicated screen for Steam friends, recent achievements, and your Steam profile. The optional Windows companion, **SteamPSPBridge**, adds live download progress, speed, and remaining time over the local network.
 
-Tested on a **PSP-1000 with ARK-4 Live**. The app uses the PSP's native 480 × 272 display. English, Czech, Russian, and Japanese are available.
+Built for **PSP-1000 with ARK-4 Live**, with a 480 × 272 display and support for English, Czech, Russian, and Japanese.
+
+## Stable v1.5.0
+
+- **Extreme Power Save** requests 100 MHz throughout the session, including while Steam data refreshes.
+- **SteamPSPBridge** starts in the Windows notification area. Double-click its icon to open the dashboard.
+- The new **Steam Profile** tab displays your level, profile stats, most-played games, featured badge, and up to 16 owned trading cards.
+- Bitmap fonts, smaller GPU command buffers, and cached 16-bit artwork reduce RAM use. The PSP build reserves an 8 MiB heap and targets 30 FPS.
+
+The full ZIP is required when upgrading the PSP app to v1.5.0. It installs the bitmap font files and hardware power module alongside the new executable.
 
 ## Install on PSP
 
-1. Download [stable-build.zip](../../releases/latest/download/stable-build.zip) for a complete installation. The ZIP includes the PSP updater, its certificate file, and SteamPSPBridge.
-2. Extract it and copy the `PSP` folder to the root of your Memory Stick. For an update, merge folders and keep your existing `steam.ini` and `view.ini`.
+1. Download [stable-build.zip](../../releases/latest/download/stable-build.zip) for the PSP app, its runtime files, and SteamPSPBridge.
+2. Extract it and copy the `PSP` folder to the root of your Memory Stick. For an update, merge folders and keep your existing `steam.ini`, `view.ini`, and `ImageCache`.
 3. Configure an Infrastructure Mode network in PSP Network Settings, turn on WLAN, and check the PSP's clock. If you use ARK-4 Live, activate it with ARK Loader.
 4. Launch Steam Panel from **Game → Memory Stick**, then select your Wi-Fi profile.
 5. Press Triangle and open **Settings → API Customizations** to enter your Steam Web API key and 17-digit SteamID64. Alternatively, copy `steam.example.ini` to `steam.ini` beside `EBOOT.PBP` and fill in both fields. Keep your key private.
 
-Friends and achievements use the Steam Web API directly. The information available depends on Steam account privacy and the stats each game exposes.
+Friends and achievements use the Steam Web API directly. The profile also uses public Steam Community data. The available fields depend on your Steam profile, game details, and inventory privacy settings, as well as what Steam exposes for each game.
 
 ## Optional Windows Bridge
 
-1. Extract and launch `SteamPSPBridge.exe` on a Windows PC on the same local network as your PSP. Allow private-network access if Windows Firewall prompts you.
-2. Right-click the round **SPSPB** tray icon and choose **Enable automatic pairing**.
+1. Extract and launch `SteamPSPBridge.exe` on a Windows PC on the same local network as your PSP. Allow private-network access if Windows Firewall prompts you. Look for its round **SPSPB** icon by the clock or under the hidden icon arrow.
+2. Double-click the icon to open the dashboard, or right-click it for the tray menu. Choose **Enable automatic pairing**.
 3. Within 60 seconds, choose **Settings → Bridge Customizations → Pair automatically** on PSP. If discovery fails, use the manual pairing options in both apps.
 4. For exact download progress, choose **Start Steam for exact progress** in the Windows tray menu. This may restart Steam. A value prefixed with `~` is an estimate based on Steam logs.
 
 After five failed polls, the PSP pauses Bridge communication. Choose **Retry Bridge connection** in the same settings menu to reuse the saved pairing. Pair again if your PC address changed.
+
+Enable **Start Bridge at Windows sign-in** to start it in the tray after logging in. Existing Bridge startup entries are upgraded when v1.5.0 launches from the registered path. Closing the dashboard keeps the Bridge running. Choose **Exit** in the tray menu to stop it.
 
 ## In-app updates
 
@@ -29,20 +40,21 @@ Starting with v1.0.2, both apps check GitHub once after startup. On PSP the chec
 
 Use **Settings → App updates → Check for updates** on PSP, or **Check for updates** in the SteamPSPBridge tray menu. Each app downloads its own file from an eligible numbered GitHub release and verifies its SHA-256 digest before installing. Restart the PSP app after installation. The Windows Bridge restarts itself.
 
-A first-time PSP installation of the updater requires its companion `github-ca.pem` next to `EBOOT.PBP`. The update asset `psp-update.pbp` replaces only `EBOOT.PBP` on an updater-enabled installation. Keep your existing configuration files. The updater keeps the previous executable as a backup.
+The PSP updater uses `github-ca.pem` next to `EBOOT.PBP`. A `psp-update.pbp` asset replaces only the executable, so v1.5.0 is distributed to PSP users as the full ZIP. The Windows Bridge can update separately using the release's `SteamPSPBridge.exe` asset. Each updater keeps the previous executable as a backup.
 
 ## Controls and settings
 
 | Control | Action |
 | --- | --- |
 | Triangle | Open Settings or show More info |
-| X | Confirm in Settings or refresh on the main screen |
+| X | Confirm in Settings or toggle FPS and RAM on the connected main screen |
 | Circle | Go back in Settings |
-| Left / Right or L / R | Change friends page |
+| Left / Right | Change friends page |
+| R / L | Open Steam Profile / return to Friends |
 | HOME | Open the PSP system exit prompt |
 | Hold L + R for 3 seconds | Toggle the debug overlay |
 
-Extreme Power Save dims the display, applies Dark Mode, pauses Bridge communication, and refreshes Steam roughly every two minutes while Wi-Fi stays connected. Its default CPU limit is 100 MHz. AC Charging Cap defaults to 80% / 10% on a clean install. It pauses battery charging at the upper limit while the adapter can continue to power the PSP.
+Extreme Power Save dims the display to 1%, applies Dark Mode, pauses Bridge communication, and refreshes friends and achievements roughly every two minutes while Wi-Fi stays connected. The CPU target stays at 100 MHz during refreshes. The mode menu shows the PSP's current clock. AC Charging Cap defaults to 80% / 10% on a clean install. It pauses battery charging at the upper limit while the adapter can continue to power the PSP.
 
 See [the full user guide](USER-GUIDE.txt) for more controls, battery settings, and troubleshooting.
 
@@ -66,7 +78,9 @@ Review the logs before posting them publicly. Keep `steam.ini`, your Steam API k
 
 On Windows, run `./bridge/build.ps1` from PowerShell. It uses the Windows .NET Framework C# compiler and writes `dist/SteamPSPBridge.exe`.
 
-Run `./psp/build.ps1 -PspDev <toolchain-path> -PspDeps <dependency-prefix>` to build PSP files into `dist/PSP/GAME/SteamPanel`. This requires a Windows PSPDEV toolchain with PSPSDK and PSP builds of SDL2, SDL2_image, SDL2_ttf, FreeType, HarfBuzz, JPEG, PNG, bzip2, zlib, curl, and mbedTLS. Use curl built with the mbedTLS backend. `-PspDeps` points to the prefix containing the external `include/` and `lib/` directories. The build scripts do not install dependencies.
+Run `./psp/build.ps1 -PspDev <toolchain-path> -PspDeps <dependency-prefix>` to build PSP files into `dist/PSP/GAME/SteamPanel`. Use a Windows PSPDEV toolchain with PSPSDK and PSP builds of SDL2 2.32.10, SDL2_image, JPEG, PNG, zlib, curl, and mbedTLS. Use curl built with the mbedTLS backend. `-PspDeps` points to the prefix containing the external `include/` and `lib/` directories.
+
+The PSP build caches the matching SDL2 source archive in `psp/.deps` and verifies its SHA-256 hash before extraction. Pass `-SdlSource` to use an existing SDL2 2.32.10 source checkout. The repository includes the generated BMFont assets. To rebuild them after text changes, install Pillow and fontTools and run `python psp/build_bitmap_fonts.py psp/runtime/BitmapFonts`.
 
 ## Use of AI
 

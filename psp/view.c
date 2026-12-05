@@ -1,11 +1,14 @@
+#include "memory_profile.h"
+#include "image_store.h"
 #include "locale.h"
 #include "view.h"
 #include "diagnostic_log.h"
-#include <SDL_ttf.h>
+#include "bitmap_font.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vram.h>
 
 #define INK(r,g,b) {r,g,b,255}
 const Palette palettes[THEME_COUNT] = {
@@ -15,24 +18,90 @@ const Palette palettes[THEME_COUNT] = {
 };
 const Palette *palette = &palettes[0];
 SDL_Renderer *renderer;
-static TTF_Font *fonts[5];
-static TTF_Font *japanese_fonts[5];
-static int tried_japanese[5];
-static char japanese_file[420];
-static const int sizes[] = {22, 15, 12, 12, 12};
+static size_t texture_bytes, vram_texture_bytes;
+static unsigned texture_count;
+static int psp_renderer;
+
+static unsigned texture_extent(int dimension)
+{
+    unsigned extent = 1;
+    while (extent < (unsigned)dimension) extent <<= 1;
+    return extent;
+}
+
+static size_t texture_storage(SDL_Texture *texture, int *access)
+{
+    Uint32 format;
+    int width, height;
+    if (SDL_QueryTexture(texture, &format, access, &width, &height) < 0) return 0;
+    // SDL's PSP renderer allocates each texture dimension as a power of two.
+    return (size_t)texture_extent(width) * texture_extent(height) * SDL_BYTESPERPIXEL(format);
+}
+
+SDL_Texture *view_create_texture(Uint32 format, int access, int width, int height)
+{
+    MEMORY_SCOPE(MEM_TEXTURE);
+    return view_track_texture(SDL_CreateTexture(renderer, format, access, width, height));
+}
+
+SDL_Texture *view_upload_texture(Uint32 format, int width, int height, const void *pixels, int pitch)
+{
+    enum { VRAM_BUDGET = 512 * 1024, VRAM_RESERVE = 128 * 1024 };
+    size_t bytes = (size_t)texture_extent(width) * texture_extent(height) * SDL_BYTESPERPIXEL(format);
+    // On PSP the target flag selects VRAM storage. These textures are sampled
+    // only, and the budget prevents the renderer from spilling older textures.
+    SDL_Texture *texture = NULL;
+    if (psp_renderer && vram_texture_bytes + bytes <= VRAM_BUDGET &&
+        vmemavail() >= bytes + VRAM_RESERVE && vlargestblock() >= bytes)
+        texture = view_create_texture(format, SDL_TEXTUREACCESS_TARGET, width, height);
+    if (!texture) texture = view_create_texture(format, SDL_TEXTUREACCESS_STATIC, width, height);
+    if (texture && SDL_UpdateTexture(texture, NULL, pixels, pitch) < 0) {
+        view_destroy_texture(texture);
+        texture = NULL;
+    }
+    return texture;
+}
+
+SDL_Texture *view_track_texture(SDL_Texture *texture)
+{
+    if (texture) {
+        int access = 0;
+        size_t bytes = texture_storage(texture, &access);
+        if (psp_renderer && access == SDL_TEXTUREACCESS_TARGET) vram_texture_bytes += bytes;
+        else texture_bytes += bytes;
+        ++texture_count;
+    }
+    return texture;
+}
+
+void view_destroy_texture(SDL_Texture *texture)
+{
+    if (!texture) return;
+    int access = 0;
+    size_t bytes = texture_storage(texture, &access);
+    if (psp_renderer && access == SDL_TEXTUREACCESS_TARGET) vram_texture_bytes -= bytes;
+    else texture_bytes -= bytes;
+    --texture_count;
+    SDL_DestroyTexture(texture);
+}
+
+size_t view_vram_texture_memory(void)
+{
+    return vram_texture_bytes;
+}
+
+size_t view_texture_memory(unsigned *count)
+{
+    *count = texture_count;
+    return texture_bytes;
+}
+
 static unsigned clock_tick;
 static Uint32 frame_time, next_image_upload;
 static float dot_pulse;
 static int image_upload, text_upload;
 static Uint32 text_upload_started;
 static int text_prepared;
-static struct FontSource {
-    const char *path;
-    unsigned char *data;
-    int size;
-} font_sources[3];
-enum { TEXT_SCALE = 3 };
-
 typedef struct {
     char text[160];
     SDL_Color color;
@@ -48,14 +117,14 @@ typedef struct {
     SDL_Texture *texture;
     unsigned touch;
 } ImageEntry;
-enum { FRIEND_TEXTURES = 12 };
-static ImageEntry image_cache[FRIEND_TEXTURES + ACHIEVEMENT_MAX];
+enum { FRIEND_TEXTURES = 12, API_ACHIEVEMENT_TEXTURES = 8 };
+static ImageEntry image_cache[FRIEND_TEXTURES + API_ACHIEVEMENT_TEXTURES];
 static struct {
     char url[200];
     Uint32 retry;
-} missing_images[FRIEND_TEXTURES + ACHIEVEMENT_MAX];
+} missing_images[FRIEND_TEXTURES + API_ACHIEVEMENT_TEXTURES];
 static SDL_Texture *achievement_textures[ACHIEVEMENT_MAX];
-static unsigned achievement_image_ids[ACHIEVEMENT_MAX];
+static unsigned achievement_image_ids[ACHIEVEMENT_MAX], achievement_touch[ACHIEVEMENT_MAX];
 static Uint32 achievement_retry[ACHIEVEMENT_MAX];
 enum { DISPLAY_ICON_SIZE = 28 };
 
@@ -79,75 +148,20 @@ static void begin_image_upload(void)
     next_image_upload = frame_time + 33;
 }
 
-static void load_font_source(struct FontSource *source, const char *path, int *remaining)
+int view_init(const char *font_folder)
 {
-    source->path = path;
-    FILE *file = fopen(path, "rb");
-    if (!file) return;
-    if (fseek(file, 0, SEEK_END) == 0) {
-        long size = ftell(file);
-        if (size > 0 && size <= *remaining && fseek(file, 0, SEEK_SET) == 0) {
-            unsigned char *data = malloc((size_t)size);
-            if (data && fread(data, 1, (size_t)size, file) == (size_t)size) {
-                source->data = data;
-                source->size = (int)size;
-                *remaining -= (int)size;
-            } else free(data);
-        }
-    }
-    fclose(file);
-}
-
-static TTF_Font *open_font(const struct FontSource *source, int size)
-{
-    if (source->data) {
-        SDL_RWops *input = SDL_RWFromConstMem(source->data, source->size);
-        if (input) return TTF_OpenFontRW(input, 1, size);
-    }
-    return TTF_OpenFont(source->path, size);
-}
-
-int view_init(const char *font_file, const char *regular, const char *bold, const char *japanese)
-{
-    if (TTF_Init() != 0) return 0;
-    Uint32 started = SDL_GetTicks();
-    enum { FONT_CACHE_LIMIT = 3 * 1024 * 1024 };
-    int remaining = FONT_CACHE_LIMIT;
-    load_font_source(&font_sources[0], font_file, &remaining);
-    load_font_source(&font_sources[1], regular, &remaining);
-    load_font_source(&font_sources[2], bold, &remaining);
-    diagnostic_log_event("font cache bytes=%d ms=%u", FONT_CACHE_LIMIT - remaining,
-        (unsigned)(SDL_GetTicks() - started));
-    snprintf(japanese_file, sizeof(japanese_file), "%s", japanese);
-    for (int i = 0; i < (int)SDL_arraysize(fonts); ++i) {
-        int normal = i == 2 || i == FONT_DIAGNOSTICS;
-        int scale = i == FONT_DIAGNOSTICS ? 1 : TEXT_SCALE;
-        const struct FontSource *wanted = &font_sources[normal ? 1 : 2];
-        int real_bold = 0;
-        fonts[i] = open_font(wanted, sizes[i] * scale);
-        if (fonts[i] && !normal) real_bold = 1;
-        if (!fonts[i] && !normal) fonts[i] = open_font(&font_sources[1], sizes[i] * scale);
-        if (!fonts[i]) fonts[i] = open_font(&font_sources[0], sizes[i] * scale);
-        if (!fonts[i]) return 0;
-        TTF_SetFontHinting(fonts[i], TTF_HINTING_LIGHT_SUBPIXEL);
-        if (!normal && !real_bold) TTF_SetFontStyle(fonts[i], TTF_STYLE_BOLD);
-    }
-    return 1;
+    SDL_RendererInfo info;
+    psp_renderer = !SDL_GetRendererInfo(renderer, &info) &&
+        !strcmp(info.name, "PSP") && (info.flags & SDL_RENDERER_TARGETTEXTURE);
+    return bitmap_fonts_open(font_folder);
 }
 
 void view_close(void)
 {
-    for (int i = 0; i < 56; ++i) if (text_cache[i].texture) SDL_DestroyTexture(text_cache[i].texture);
-    for (int i = 0; i < (int)SDL_arraysize(image_cache); ++i)
-        if (image_cache[i].texture) SDL_DestroyTexture(image_cache[i].texture);
-    for (int i = 0; i < ACHIEVEMENT_MAX; ++i)
-        if (achievement_textures[i]) SDL_DestroyTexture(achievement_textures[i]);
-    for (int i = 0; i < (int)SDL_arraysize(fonts); ++i) {
-        if (fonts[i]) TTF_CloseFont(fonts[i]);
-        if (japanese_fonts[i]) TTF_CloseFont(japanese_fonts[i]);
-    }
-    for (unsigned i = 0; i < SDL_arraysize(font_sources); ++i) free(font_sources[i].data);
-    if (TTF_WasInit()) TTF_Quit();
+    for (unsigned i = 0; i < SDL_arraysize(text_cache); ++i) view_destroy_texture(text_cache[i].texture);
+    for (unsigned i = 0; i < SDL_arraysize(image_cache); ++i) view_destroy_texture(image_cache[i].texture);
+    for (int i = 0; i < ACHIEVEMENT_MAX; ++i) view_destroy_texture(achievement_textures[i]);
+    bitmap_fonts_close();
 }
 
 void box(int x, int y, int w, int h, SDL_Color color, float alpha)
@@ -158,76 +172,9 @@ void box(int x, int y, int w, int h, SDL_Color color, float alpha)
     SDL_RenderFillRect(renderer, &rect);
 }
 
-static SDL_Surface *text_mask(SDL_Surface *large, SDL_Color color)
-{
-    SDL_Surface *surface = SDL_CreateRGBSurfaceWithFormat(0, (large->w + TEXT_SCALE - 1) / TEXT_SCALE,
-        (large->h + TEXT_SCALE - 1) / TEXT_SCALE, 32, SDL_PIXELFORMAT_ABGR8888);
-    if (!surface) return NULL;
-    Uint32 rgb = SDL_MapRGBA(surface->format, color.r, color.g, color.b, 0);
-    int full_columns = large->w / TEXT_SCALE, full_rows = large->h / TEXT_SCALE;
-    unsigned alpha_shift = large->format->Ashift;
-    const unsigned samples = TEXT_SCALE * TEXT_SCALE;
-    for (int y = 0; y < surface->h; ++y) {
-        Uint32 *out = (Uint32 *)((Uint8 *)surface->pixels + y * surface->pitch);
-        int x = 0;
-        if (y < full_rows) {
-            const Uint32 *top = (const Uint32 *)((Uint8 *)large->pixels + y * TEXT_SCALE * large->pitch);
-            const Uint32 *middle = (const Uint32 *)((const Uint8 *)top + large->pitch);
-            const Uint32 *bottom = (const Uint32 *)((const Uint8 *)middle + large->pitch);
-            for (; x < full_columns; ++x) {
-                unsigned coverage = 0;
-                int column = x * TEXT_SCALE;
-                for (int dx = 0; dx < TEXT_SCALE; ++dx) {
-                    coverage += (top[column + dx] >> alpha_shift) & 255u;
-                    coverage += (middle[column + dx] >> alpha_shift) & 255u;
-                    coverage += (bottom[column + dx] >> alpha_shift) & 255u;
-                }
-                out[x] = rgb | ((coverage + samples / 2) / samples << surface->format->Ashift);
-            }
-        }
-        for (; x < surface->w; ++x) {
-            unsigned coverage = 0;
-            for (int dy = 0; dy < TEXT_SCALE && y * TEXT_SCALE + dy < large->h; ++dy) {
-                const Uint32 *row = (const Uint32 *)((Uint8 *)large->pixels +
-                    (y * TEXT_SCALE + dy) * large->pitch);
-                for (int dx = 0; dx < TEXT_SCALE && x * TEXT_SCALE + dx < large->w; ++dx)
-                    coverage += (row[x * TEXT_SCALE + dx] & large->format->Amask) >> large->format->Ashift;
-            }
-            out[x] = rgb | ((coverage + samples / 2) / samples << surface->format->Ashift);
-        }
-    }
-    return surface;
-}
-
-static TTF_Font *choose_font(const char *text, int index)
-{
-    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
-        int japanese = 0, cyrillic = 0;
-        if (*p >= 0xe0 && *p <= 0xef && p[1] && p[2]) {
-            unsigned code = ((*p & 15u) << 12) | ((p[1] & 63u) << 6) | (p[2] & 63u);
-            japanese = (code >= 0x3000 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff) ||
-                (code >= 0xff00 && code <= 0xffef);
-        } else if (*p >= 0xd0 && *p <= 0xd4 && p[1]) {
-            unsigned code = ((*p & 31u) << 6) | (p[1] & 63u);
-            cyrillic = !TTF_GlyphIsProvided(fonts[index], (Uint16)code);
-        }
-        if (!japanese && !cyrillic) continue;
-        if (!tried_japanese[index]) {
-            tried_japanese[index] = 1;
-            int scale = index == FONT_DIAGNOSTICS ? 1 : TEXT_SCALE;
-            japanese_fonts[index] = TTF_OpenFont(japanese_file, sizes[index] * scale);
-            if (japanese_fonts[index])
-                TTF_SetFontHinting(japanese_fonts[index], TTF_HINTING_LIGHT_SUBPIXEL);
-        }
-        if (japanese_fonts[index]) return japanese_fonts[index];
-        break;
-    }
-    return fonts[index];
-}
-
 static TextEntry *find_label(const char *text, int font, int width)
 {
-    if (!text[0] || !fonts[font]) return NULL;
+    if (!text[0] || width <= 0) return NULL;
     char key[sizeof(text_cache[0].text)];
     if (strlen(text) >= sizeof(key)) {
         SDL_utf8strlcpy(key, text, sizeof(key));
@@ -235,7 +182,7 @@ static TextEntry *find_label(const char *text, int font, int width)
     }
     TextEntry *entry = NULL;
     int unused = 0;
-    for (int i = 0; i < 56; ++i) {
+    for (unsigned i = 0; i < SDL_arraysize(text_cache); ++i) {
         TextEntry *candidate = &text_cache[i];
         if (candidate->texture && candidate->font == font && candidate->max_width == width &&
             !strcmp(candidate->text, text)) {
@@ -250,58 +197,20 @@ static TextEntry *find_label(const char *text, int font, int width)
         if (!text_prepared) text_upload_started = started;
         ++text_prepared;
         --text_upload;
-        int scale = font == FONT_DIAGNOSTICS ? 1 : TEXT_SCALE;
-        TTF_Font *face = choose_font(text, font);
         entry = &text_cache[unused];
-        char shown[160];
-        snprintf(shown, sizeof(shown), "%s", text);
-        size_t length = strlen(shown);
-        int measured = 0, ellipsis = 0;
-        if (TTF_SizeUTF8(face, shown, &measured, NULL) != 0) return 0;
-        if (measured > scale * width) {
-            TTF_SizeUTF8(face, "…", &ellipsis, NULL);
-            size_t ends[160];
-            size_t count = 0;
-            ends[count++] = 0;
-            for (size_t i = 1; i < length; ++i)
-                if (((unsigned char)shown[i] & 0xC0) != 0x80 && i + sizeof("…") <= sizeof(shown))
-                    ends[count++] = i;
-            size_t low = 0, high = count;
-            while (low + 1 < high) {
-                size_t mid = (low + high) / 2;
-                char saved = shown[ends[mid]];
-                shown[ends[mid]] = 0;
-                int fits = TTF_SizeUTF8(face, shown, &measured, NULL) == 0 &&
-                    measured + ellipsis <= scale * width;
-                shown[ends[mid]] = saved;
-                if (fits) low = mid;
-                else high = mid;
-            }
-            memcpy(shown + ends[low], "…", sizeof("…"));
-        }
-        const SDL_Color white = { 255, 255, 255, 255 };
-        SDL_Surface *large = TTF_RenderUTF8_Blended(face, shown, white);
-        if (!large) return 0;
-        SDL_Surface *surface = large;
-        if (scale != 1) {
-            surface = text_mask(large, white);
-            SDL_FreeSurface(large);
-        }
-        if (!surface) return 0;
-        SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, surface);
+        int text_width, text_height;
+        SDL_Texture *texture = bitmap_font_render(font, text, width, &text_width, &text_height);
         if (texture) {
-            if (entry->texture) SDL_DestroyTexture(entry->texture);
+            view_destroy_texture(entry->texture);
             entry->texture = texture;
             entry->alpha = 255;
-            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-            entry->w = surface->w;
-            entry->h = surface->h;
+            entry->w = text_width;
+            entry->h = text_height;
             entry->font = font;
             entry->max_width = width;
-            entry->color = white;
-            snprintf(entry->text, sizeof(entry->text), "%s", text);
+            entry->color = (SDL_Color){255, 255, 255, 255};
+            SDL_strlcpy(entry->text, text, sizeof(entry->text));
         }
-        SDL_FreeSurface(surface);
         Uint32 elapsed = SDL_GetTicks() - started;
         if (elapsed >= 20) diagnostic_log_event("text prepare font=%d ms=%u", font, (unsigned)elapsed);
         if (!texture) return 0;
@@ -317,7 +226,7 @@ void prepare_label(const char *text, int font, int width)
     find_label(text, font, width);
 }
 
-int label(const char *text, int font, SDL_Color color, int x, int y, int width, float alpha)
+static int draw_label(const char *text, int font, SDL_Color color, int x, int y, int width, float alpha, int centered)
 {
     if (alpha <= 0) return 0;
     TextEntry *entry = find_label(text, font, width);
@@ -331,9 +240,20 @@ int label(const char *text, int font, SDL_Color color, int x, int y, int width, 
         SDL_SetTextureAlphaMod(entry->texture, opacity);
         entry->alpha = opacity;
     }
-    SDL_Rect dest = {x, y, entry->w, entry->h};
+    SDL_Rect dest = {x - (centered ? entry->w / 2 : 0),
+        y - (centered ? entry->h / 2 : 0), entry->w, entry->h};
     SDL_RenderCopy(renderer, entry->texture, NULL, &dest);
     return entry->w;
+}
+
+int label(const char *text, int font, SDL_Color color, int x, int y, int width, float alpha)
+{
+    return draw_label(text, font, color, x, y, width, alpha, 0);
+}
+
+void label_centered(const char *text, int font, SDL_Color color, int x, int y, int width)
+{
+    draw_label(text, font, color, x, y, width, 1, 1);
 }
 
 static void delay_image(const char *url, Uint32 delay)
@@ -369,29 +289,15 @@ static SDL_Texture *avatar(Network *net, const char *url, int achievement)
     for (unsigned i = 0; i < SDL_arraysize(missing_images); ++i)
         if (!SDL_TICKS_PASSED(frame_time, missing_images[i].retry) &&
             !strcmp(missing_images[i].url, url)) return NULL;
-    Uint32 pixels[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
-    int ready = 0;
-    if (SDL_TryLockMutex(net->lock) != 0) return NULL;
-    for (int i = 0; i < CACHE_SIZE; ++i) {
-        AvatarCache *item = &net->avatars[i];
-        if (!item->ready || strcmp(item->url, url)) continue;
-        memcpy(pixels, item->pixels, sizeof(pixels));
-        ready = 1;
-        break;
-    }
-    SDL_UnlockMutex(net->lock);
-    if (!ready) {
-        delay_image(url, 125);
+    Uint16 pixels[AVATAR_TEXTURE_SIZE * AVATAR_TEXTURE_SIZE];
+    begin_image_upload();
+    if (!image_store_read(net->update.folder, IMAGE_FRIEND, url, pixels, sizeof(pixels))) {
+        delay_image(url, 1000);
         return NULL;
     }
-    begin_image_upload();
     Uint32 started = SDL_GetTicks();
-    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
-        SDL_TEXTUREACCESS_STATIC, AVATAR_TEXTURE_SIZE, AVATAR_TEXTURE_SIZE);
-    if (texture && SDL_UpdateTexture(texture, NULL, pixels, AVATAR_TEXTURE_SIZE * sizeof(*pixels)) < 0) {
-        SDL_DestroyTexture(texture);
-        texture = NULL;
-    }
+    SDL_Texture *texture = view_upload_texture(SDL_PIXELFORMAT_ABGR4444,
+        AVATAR_TEXTURE_SIZE, AVATAR_TEXTURE_SIZE, pixels, AVATAR_TEXTURE_SIZE * sizeof(*pixels));
     Uint32 elapsed = SDL_GetTicks() - started;
     if (!texture || elapsed >= 12)
         diagnostic_log_event("image %s upload ok=%d ms=%u", achievement ? "achievement" : "friend",
@@ -401,7 +307,7 @@ static SDL_Texture *avatar(Network *net, const char *url, int achievement)
         return NULL;
     }
     ImageEntry *entry = &image_cache[unused];
-    if (entry->texture) SDL_DestroyTexture(entry->texture);
+    if (entry->texture) view_destroy_texture(entry->texture);
     entry->texture = texture;
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
     entry->touch = ++clock_tick;
@@ -438,28 +344,51 @@ static SDL_Texture *bridge_achievement_texture(Downloads *data, int generation, 
         data->icons[index].image_id : 0;
     int upload = image_upload && image_id && image_id != achievement_image_ids[index] &&
         (!achievement_retry[index] || SDL_TICKS_PASSED(frame_time, achievement_retry[index]));
-    if (upload) memcpy(rgb565, data->icons[index].pixels, sizeof(rgb565));
+    char key[220];
+    if (upload) bridge_icon_key(&data->achievements[index], key);
     SDL_UnlockMutex(data->lock);
     if (upload) {
         begin_image_upload();
+        if (!image_store_read(data->net->update.folder, IMAGE_BRIDGE, key, rgb565, sizeof(rgb565))) {
+            achievement_retry[index] = frame_time + 2000;
+            SDL_LockMutex(data->lock);
+            if (generation == data->icon_generation && data->icons[index].image_id == image_id)
+                data->icons[index].state = 0;
+            SDL_UnlockMutex(data->lock);
+            return NULL;
+        }
         Uint16 color[ACHIEVEMENT_ICON_SIZE*ACHIEVEMENT_ICON_SIZE];
         for (int i = 0; i < (int)SDL_arraysize(color); ++i) {
             unsigned value = rgb565[2*i] | ((unsigned)rgb565[2*i+1] << 8);
             color[i] = (Uint16)((value & 0x07e0) | (value >> 11) | ((value & 31) << 11));
         }
-        SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_BGR565,
-            SDL_TEXTUREACCESS_STATIC, ACHIEVEMENT_ICON_SIZE, ACHIEVEMENT_ICON_SIZE);
-        if (texture && SDL_UpdateTexture(texture, NULL, color, ACHIEVEMENT_ICON_SIZE * sizeof(*color)) == 0) {
-            if (achievement_textures[index]) SDL_DestroyTexture(achievement_textures[index]);
+        SDL_Texture *texture = view_upload_texture(SDL_PIXELFORMAT_BGR565,
+            ACHIEVEMENT_ICON_SIZE, ACHIEVEMENT_ICON_SIZE, color, ACHIEVEMENT_ICON_SIZE * sizeof(*color));
+        if (texture) {
+            if (achievement_textures[index]) view_destroy_texture(achievement_textures[index]);
+            else {
+                int count = 0, oldest = -1;
+                for (int i = 0; i < ACHIEVEMENT_MAX; ++i) {
+                    if (!achievement_textures[i]) continue;
+                    ++count;
+                    if (oldest < 0 || achievement_touch[i] < achievement_touch[oldest]) oldest = i;
+                }
+                if (count >= API_ACHIEVEMENT_TEXTURES && oldest >= 0) {
+                    view_destroy_texture(achievement_textures[oldest]);
+                    achievement_textures[oldest] = NULL;
+                    achievement_image_ids[oldest] = 0;
+                }
+            }
             achievement_textures[index] = texture;
             achievement_image_ids[index] = image_id;
             achievement_retry[index] = 0;
         } else {
-            if (texture) SDL_DestroyTexture(texture);
             achievement_retry[index] = frame_time + 3000;
         }
     }
-    return image_id && image_id == achievement_image_ids[index] ? achievement_textures[index] : NULL;
+    if (!image_id || image_id != achievement_image_ids[index]) return NULL;
+    achievement_touch[index] = ++clock_tick;
+    return achievement_textures[index];
 }
 
 void draw_api_achievement_icon(Network *net, const char *url, Downloads *bridge,
@@ -473,6 +402,17 @@ void draw_api_achievement_icon(Network *net, const char *url, Downloads *bridge,
 void draw_achievement_icon(Downloads *data, int generation, int index, int x, int y)
 {
     draw_achievement_texture(bridge_achievement_texture(data, generation, index), x, y);
+}
+
+void draw_profile_avatar(Network *net, const char *url, const char *name, int x, int y, int size)
+{
+    SDL_Texture *photo = avatar(net, url, 0);
+    if (photo) {
+        SDL_Rect dst = {x, y, size, size};
+        SDL_SetTextureAlphaMod(photo, 255);
+        SDL_RenderCopy(renderer, photo, NULL, &dst);
+    } else draw_friend_avatar(net, url, name, x + (size - DISPLAY_ICON_SIZE)/2,
+        y + (size - DISPLAY_ICON_SIZE)/2, 1);
 }
 
 void draw_friend_avatar(Network *net, const char *url, const char *name, int x, int y, float alpha)
