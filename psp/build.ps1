@@ -19,7 +19,8 @@ if ($env:STEAM_PSP_OSK_FIXTURE -eq "1") { $oskFixture = @("-DSTEAM_PANEL_OSK_TES
 $fixture=@()
 
 if ($env:STEAM_PSP_FIXTURE -eq "1") { $fixture+= "-DSTEAM_PANEL_UI_TEST=1" }
-foreach ($item in 'main','network','steam','view','bitmap_font','keyboard','entropy','clock','panel_power','downloads','locale','debug_info','diagnostic_log','notice_audio','status_notice','update','profile','image_store','memory_profile','deps/cJSON') {
+if ($env:STEAM_PSP_DEV -eq "1") { $fixture+= "-DSTEAM_PANEL_DEV=1" }
+foreach ($item in 'main','network','steam','view','bitmap_font','keyboard','entropy','clock','panel_power','downloads','backgrounds','background_player','locale','debug_info','diagnostic_log','notice_audio','status_notice','update','profile','favorites','screenshot','image_store','memory_profile','deps/cJSON') {
   $object=($item -replace '.*/','')+'.o'
   & psp-gcc -Os -ffunction-sections -fdata-sections -g0 -G0 -Wall -Wextra -std=gnu11 -D_PSP_FW_VERSION=660 @include @fixture @oskFixture -c "$item.c" -o $object
   if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -100,7 +101,8 @@ if ($LASTEXITCODE -or $powerFixup -match 'Warning: could not fixup') { throw 'Po
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $dest = Join-Path $PSScriptRoot '../dist/PSP/GAME/SteamPanel'
 New-Item -ItemType Directory -Force $dest | Out-Null
-& pack-pbp (Join-Path $dest 'EBOOT.PBP') PARAM.SFO ICON0.png NULL NULL NULL NULL SteamPanel.prx NULL
+$picture = if (Test-Path -LiteralPath 'PIC1.png') { 'PIC1.png' } else { 'NULL' }
+& pack-pbp (Join-Path $dest 'EBOOT.PBP') PARAM.SFO ICON0.png NULL NULL $picture NULL SteamPanel.prx NULL
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 foreach ($asset in 'runtime/BitmapFonts','runtime/cacert.pem','runtime/github-ca.pem','runtime/profile-ca.pem',
                    'runtime/steam.example.ini','SteamPanelPower.prx') {

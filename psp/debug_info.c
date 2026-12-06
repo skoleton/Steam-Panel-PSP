@@ -49,7 +49,7 @@ unsigned debug_input(unsigned buttons, unsigned push, Uint32 now)
         if (held) push &= ~shoulders;
         held = toggled = 0;
     }
-    if (visible && (push & PSP_CTRL_CROSS)) debug_toggle_pinned();
+    if (visible && (push & PSP_CTRL_START)) debug_toggle_pinned();
     if (visible && (push & PSP_CTRL_SQUARE)) {
         memory_page = !memory_page;
         next_read = now;
@@ -285,7 +285,7 @@ static void draw_memory_page(Uint32 now)
     box(0, 0, 480, 272, (SDL_Color){24, 26, 29, 255}, .84f);
     line("debug.info / Memory   (heap groups sorted by peak)", 8);
     for (unsigned i = 0; i < SDL_arraysize(rows); ++i) line(rows[i], 28 + 16 * i);
-    line("Square: Overview    X: Toggle FPS + RAM    L + R (3 s): Return", 249);
+    line("Square: Overview    START: Toggle FPS + RAM    L + R (3 s): Return", 249);
 }
 
 void debug_draw(Downloads *downloads, unsigned power, int brightness, Uint32 now)
@@ -315,8 +315,8 @@ void debug_draw(Downloads *downloads, unsigned power, int brightness, Uint32 now
     box(0, 0, 480, 272, overlay, 0.78f);
     line("debug.info", 8);
     for (int i = 0; i < DEBUG_ROWS; ++i) line(displayed[i], 25 + 13 * i);
-    line(pinned ? "X: Hide FPS + RAM    Square: Memory    L + R (3 s): Return" :
-        "X: Show FPS + RAM    Square: Memory    L + R (3 s): Return", 249);
+    line(pinned ? "START: Hide FPS + RAM    Square: Memory    L + R (3 s): Return" :
+        "START: Show FPS + RAM    Square: Memory    L + R (3 s): Return", 249);
 }
 
 void debug_toggle_pinned(void)

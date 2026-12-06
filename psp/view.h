@@ -23,13 +23,15 @@ void view_close(void);
 void view_begin_frame(Uint32 now);
 void view_text_budget(int uploads);
 void box(int x, int y, int w, int h, SDL_Color color, float alpha);
+void draw_panel(int x, int y, int w, int h, SDL_Color color, float fill, float outline);
 int label(const char *text, int font, SDL_Color color,
     int x, int y, int width, float alpha);
 int view_can_prepare_text(void);
 void prepare_label(const char *text, int font, int width);
 void prepare_friend_label(const Friend *friend, int status);
-void draw_friend(Network *net, const Friend *f, int y, int dx, int dy, float alpha);
-void label_centered(const char *text, int font, SDL_Color color, int x, int y, int width);
+enum FriendStyle { FRIEND_OUTLINE = 1, FRIEND_STAR = 2, FRIEND_SELECTED = 4 };
+void draw_friend(Network *net, const Friend *f, int y, int dx, int dy, float alpha, float panel_alpha, unsigned style);
+void label_centered(const char *text, int font, SDL_Color color, int x, int y, int width, float alpha);
 void draw_profile_avatar(Network *net, const char *url, const char *name, int x, int y, int size);
 void draw_friend_avatar(Network *net, const char *url, const char *name, int x, int y, float alpha);
 void draw_dot(int y, int playing, float alpha);

@@ -254,6 +254,25 @@ static int measure(const Placement *p, const BitmapFont *target, int pen)
     return pen + scale(SDL_max(g->advance, g->xoffset + g->width), p->font->size, target->size);
 }
 
+const char *bitmap_font_line_end(int style, const char *text, const char *end, int max_width)
+{
+    const BitmapFont *font = &fonts[style == FONT_DIAGNOSTICS ? 2 : style];
+    int pen = 0;
+    const char *space = NULL;
+    for (const char *at = text; at < end;) {
+        const char *previous = at;
+        Uint32 code = read_utf8(&at);
+        Placement p = resolve(font, code);
+        if (measure(&p, font, pen) > max_width) {
+            if (space && space > text) return space;
+            return previous > text ? previous : at;
+        }
+        if (code == ' ') space = previous;
+        if (p.glyph) pen += scale(p.glyph->advance, p.font->size, font->size);
+    }
+    return end;
+}
+
 static const Uint8 *fallback_window(const Glyph *g)
 {
     if (fallback_page != g->page || !fallback_file) {

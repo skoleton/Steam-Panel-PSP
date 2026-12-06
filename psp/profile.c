@@ -88,26 +88,27 @@ int steam_profile_inventory(const Config *config, const char *cert, SteamProfile
     return ok;
 }
 
-static int resize_art(SDL_Surface *image, uint16_t *pixels, int width, int height, SDL_Rect *art)
+static int resize_art(SDL_Surface *image, uint16_t *pixels, int width, int height, Uint32 format, SDL_Rect *art)
 {
     SDL_Surface *target = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ABGR8888);
     if (!target) return 0;
-    SDL_FillRect(target, NULL, SDL_MapRGB(target->format, 16, 29, 46));
+    int transparent = format == SDL_PIXELFORMAT_ABGR4444;
+    SDL_FillRect(target, NULL, transparent ? 0 : SDL_MapRGB(target->format, 16, 29, 46));
     float scale = SDL_min((float)width / image->w, (float)height / image->h);
     int w = SDL_max(1, (int)(image->w * scale));
     int h = SDL_max(1, (int)(image->h * scale));
     SDL_Rect fit = {(width - w) / 2, (height - h) / 2, w, h};
     SDL_Rect dest = fit;
-    SDL_SetSurfaceBlendMode(image, image->format->Amask ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+    SDL_SetSurfaceBlendMode(image, !transparent && image->format->Amask ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
     int ok = SDL_BlitScaled(image, NULL, target, &dest) == 0 &&
         SDL_ConvertPixels(width, height, target->format->format, target->pixels,
-            target->pitch, SDL_PIXELFORMAT_BGR565, pixels, width * 2) == 0;
+            target->pitch, format, pixels, width * 2) == 0;
     if (ok && art) *art = fit;
     SDL_FreeSurface(target);
     return ok;
 }
 
-static int fetch_art(const char *cert, const char *url, uint16_t *pixels, int width, int height, SDL_Rect *art)
+static int fetch_art(const char *cert, const char *url, uint16_t *pixels, int width, int height, Uint32 format, SDL_Rect *art)
 {
     MEMORY_SCOPE(MEM_IMAGE);
     Body body = { .limit = 64 * 1024 };
@@ -121,7 +122,7 @@ static int fetch_art(const char *cert, const char *url, uint16_t *pixels, int wi
     SDL_Surface *rgba = SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_ABGR8888, 0);
     SDL_FreeSurface(image);
     if (!rgba) return 0;
-    int ok = resize_art(rgba, pixels, width, height, art);
+    int ok = resize_art(rgba, pixels, width, height, format, art);
     SDL_FreeSurface(rgba);
     return ok;
 }
@@ -148,7 +149,7 @@ static int migrate_card(const char *folder, const char *url, ProfileArtwork *art
         SDL_Surface *image = SDL_CreateRGBSurfaceWithFormatFrom(start, rect.w, rect.h, 16,
             OLD_WIDTH * 2, SDL_PIXELFORMAT_BGR565);
         if (image) {
-            ok = resize_art(image, art->pixels, PROFILE_CARD_W, PROFILE_CARD_H, fit);
+            ok = resize_art(image, art->pixels, PROFILE_CARD_W, PROFILE_CARD_H, SDL_PIXELFORMAT_BGR565, fit);
             SDL_FreeSurface(image);
         }
     }
@@ -158,7 +159,7 @@ static int migrate_card(const char *folder, const char *url, ProfileArtwork *art
 
 int steam_profile_badge(const char *cert, const char *url, uint16_t *pixels)
 {
-    return fetch_art(cert, url, pixels, PROFILE_BADGE_SIZE, PROFILE_BADGE_SIZE, NULL);
+    return fetch_art(cert, url, pixels, PROFILE_BADGE_SIZE, PROFILE_BADGE_SIZE, SDL_PIXELFORMAT_ABGR4444, NULL);
 }
 
 int steam_profile_card(const char *cert, const char *folder, const char *url, ProfileArtwork *art)
@@ -169,7 +170,7 @@ int steam_profile_card(const char *cert, const char *folder, const char *url, Pr
             PROFILE_CARD_W, PROFILE_CARD_H)) return 1;
     SDL_Rect fit;
     if (!migrate_card(folder, url, art, &fit) &&
-        !fetch_art(cert, url, art->pixels, PROFILE_CARD_W, PROFILE_CARD_H, &fit)) return 0;
+        !fetch_art(cert, url, art->pixels, PROFILE_CARD_W, PROFILE_CARD_H, SDL_PIXELFORMAT_BGR565, &fit)) return 0;
     art->art_x = fit.x;
     art->art_y = fit.y;
     art->art_w = fit.w;

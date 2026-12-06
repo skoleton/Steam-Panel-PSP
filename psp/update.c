@@ -49,6 +49,7 @@ static size_t read_release(char *data, size_t size, size_t count, void *target)
 
 static int check_update(const char *cert)
 {
+    if (!strcmp(PANEL_UPDATE_VERSION, "DEV.TEST")) return UPDATE_CURRENT;
     Body body = { .data = malloc(UPDATE_JSON_LIMIT) };
     if (!body.data) return UPDATE_FAILED;
     int downloaded = steam_update_https(RELEASE_API, cert, read_release, &body);

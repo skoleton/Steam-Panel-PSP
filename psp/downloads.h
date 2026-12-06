@@ -30,6 +30,10 @@ typedef struct {
     unsigned next_image_id;
 } Downloads;
 
+struct sockaddr_in;
+int bridge_online(Network *net);
+int bridge_parse_address(const char *code, struct sockaddr_in *address);
+
 void bridge_icon_key(const Achievement *entry, char key[220]);
 int download_run(void *data);
 int download_code_valid(const char *code);

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -47,6 +47,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     private readonly SteamLogonStartup steamStartup = new SteamLogonStartup();
     private readonly SteamLiveProgress direct;
     private readonly ManualResetEvent stopping = new ManualResetEvent(false);
+    private readonly CancellationTokenSource backgroundStopping = new CancellationTokenSource();
     private readonly BlockingCollection<string> networkLog = new BlockingCollection<string>(1024);
     private readonly Thread logWriter, server;
     private int droppedLogLines;
@@ -80,7 +81,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
             BridgeUpdater.Apply(args);
             return;
         }
-        bool showDashboard = args.Contains("--dashboard") && !args.Contains("--tray");
+        bool showDashboard = !args.Contains("--tray");
         bool first;
         using (var instance = new Mutex(true, @"Local\SteamPanelPSPDownloadBridge", out first))
         using (var open = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SteamPanelPSPDashboard"))
@@ -234,6 +235,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
             dashboard.Exact += async () => await StartExactSteam();
             dashboard.Updates += () => updateItem.PerformClick();
             dashboard.Logs += OpenBridgeLog;
+            dashboard.Background += () => BackgroundConverter.Run(dashboard, token, Port, IsLan, backgroundStopping.Token);
             dashboard.Quit += () => ExitThread();
             dashboard.BridgeStartup += SetStartup;
             dashboard.SteamStartup += SetSteamStartup;
@@ -782,6 +784,7 @@ internal sealed class SteamDownloadBridge : ApplicationContext
     protected override void ExitThreadCore()
     {
         stopping.Set();
+        backgroundStopping.Cancel();
         startupUpdate.Dispose();
         dashboardTimer.Dispose();
         if (dashboard != null) dashboard.CloseForExit();

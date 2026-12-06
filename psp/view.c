@@ -251,9 +251,9 @@ int label(const char *text, int font, SDL_Color color, int x, int y, int width, 
     return draw_label(text, font, color, x, y, width, alpha, 0);
 }
 
-void label_centered(const char *text, int font, SDL_Color color, int x, int y, int width)
+void label_centered(const char *text, int font, SDL_Color color, int x, int y, int width, float alpha)
 {
-    draw_label(text, font, color, x, y, width, 1, 1);
+    draw_label(text, font, color, x, y, width, alpha, 1);
 }
 
 static void delay_image(const char *url, Uint32 delay)
@@ -439,19 +439,42 @@ static const char *friend_status(const Friend *f)
     return f->state == 3 || f->state == 4 ? tr(TEXT_AWAY) : tr(TEXT_ONLINE);
 }
 
-void prepare_friend_label(const Friend *f, int status)
+void draw_panel(int x, int y, int w, int h, SDL_Color color, float fill, float outline)
 {
-    if (f->id[0]) prepare_label(status ? friend_status(f) : f->name, status ? 2 : 1, 389);
+    box(x, y, w, h, color, fill);
+    if (outline > 0) {
+        SDL_Color a = palette->button, b = palette->accent;
+        SDL_SetRenderDrawColor(renderer, (3 * a.r + b.r) / 4, (3 * a.g + b.g) / 4,
+            (3 * a.b + b.b) / 4, (Uint8)(255 * outline));
+        const SDL_Rect border = {x, y, w, h};
+        SDL_RenderDrawRect(renderer, &border);
+    }
 }
 
-void draw_friend(Network *net, const Friend *f, int y, int dx, int dy, float alpha)
+enum { FRIEND_TEXT_WIDTH = 366 };
+
+void prepare_friend_label(const Friend *f, int status)
+{
+    if (f->id[0]) prepare_label(status ? friend_status(f) : f->name, status ? 2 : 1, FRIEND_TEXT_WIDTH);
+}
+
+void draw_friend(Network *net, const Friend *f, int y, int dx, int dy, float alpha, float panel_alpha, unsigned style)
 {
     if (!f->id[0] || alpha <= 0) return;
     y += dy;
-    box(16 + dx, y, 448, 37, palette->card, alpha);
+    int selected = !!(style & FRIEND_SELECTED);
+    draw_panel(16 + dx, y, 448, 37, selected ? palette->button : palette->card,
+        alpha * (selected ? .96f : panel_alpha), style & FRIEND_OUTLINE ? alpha * .9f : 0);
+    if (selected) box(16 + dx, y, 3, 37, palette->accent, alpha);
     draw_friend_avatar(net, f->avatar, f->name, 25 + dx, y + 4, alpha);
-    label(f->name, 1, palette->ink, 63 + dx, y + 1, 389, alpha);
-    label(friend_status(f), 2, f->playing ? palette->playing : palette->accent, 63 + dx, y + 20, 389, alpha);
+    label(f->name, 1, palette->ink, 63 + dx, y + 1, FRIEND_TEXT_WIDTH, alpha);
+    label(friend_status(f), 2, f->playing ? palette->playing : palette->accent, 63 + dx, y + 20, FRIEND_TEXT_WIDTH, alpha);
+    if (style & FRIEND_STAR) {
+        const SDL_Color gold = {255, 213, 112, 255};
+        static const Uint8 inset[] = {5, 5, 4, 0, 1, 2, 3, 2, 2};
+        for (unsigned i = 0; i < SDL_arraysize(inset); ++i)
+            box(439 + dx + inset[i], y + 13 + i, 11 - 2 * inset[i], 1, gold, alpha);
+    }
 }
 
 void draw_dot(int y, int playing, float alpha)

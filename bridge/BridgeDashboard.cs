@@ -1,6 +1,7 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 internal sealed class BridgeDashboard : Form
@@ -14,13 +15,14 @@ internal sealed class BridgeDashboard : Form
     private readonly Label linkTitle, linkDetail, steamTitle, steamDetail, pairingDetail;
     private readonly Panel progress;
     private int progressValue;
-    private readonly Button autoPair, manualPair, exact, updates, logs, quit;
+    private readonly Button autoPair, manualPair, exact, updates, logs, quit, background;
     private readonly CheckBox bridgeStartup, steamStartup;
     private readonly ComboBox languages;
     private readonly Label connectionHeading, steamHeading, pairingHeading, settingsHeading, languageLabel;
     private bool syncing, closingForExit;
 
     internal event Action Pair, ManualPair, Exact, Updates, Logs, Quit, BridgeStartup, SteamStartup;
+    internal event Func<Task> Background;
     internal event Action<int> Language;
 
     internal BridgeDashboard(Icon icon)
@@ -110,6 +112,12 @@ internal sealed class BridgeDashboard : Form
         updates = AddButton(footer, false, () => { if (Updates != null) Updates(); });
         logs = AddButton(footer, false, () => { if (Logs != null) Logs(); });
         quit = AddButton(footer, false, () => { if (Quit != null) Quit(); });
+        background = AddButton(footer, false, async () => {
+            background.Enabled = false;
+            try { if (Background != null) await Background(); }
+            catch (Exception error) { MessageBox.Show(this, error.Message, "Animated background"); }
+            finally { if (!background.IsDisposed) background.Enabled = true; }
+        });
         root.Controls.Add(footer, 0, 2);
         Localize();
     }
@@ -132,6 +140,7 @@ internal sealed class BridgeDashboard : Form
         languageLabel.Text = L("Language", "Jazyk", "Язык", "言語");
         updates.Text = L("Check for updates", "Zkontrolovat aktualizace", "Проверить обновления", "更新を確認");
         logs.Text = L("Open log", "Otevřít log", "Открыть журнал", "ログを開く");
+        background.Text = L("Convert background", "Převést pozadí", "Конвертировать фон", "背景を変換");
         quit.Text = L("Exit Bridge", "Ukončit Bridge", "Выйти из моста", "Bridge を終了");
         syncing = true;
         languages.SelectedIndex = BridgeLanguage.Selected;

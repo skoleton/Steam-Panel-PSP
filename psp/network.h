@@ -39,8 +39,8 @@ typedef struct {
     SDL_atomic_t saver, saver_receiving;
     PanelUpdate update;
     SteamProfile profile;
-    SDL_atomic_t profile_visible;
-    unsigned profile_revision;
+    SDL_atomic_t profile_visible, profile_refresh_minutes;
+    unsigned profile_revision, profile_texture_revision;
 } Network;
 
 int network_run(void *data);

@@ -1,5 +1,17 @@
+Stable v1.5.5
+
+- Animated backgrounds with five 30 FPS presets and custom clips converted by SteamPSPBridge and sent over Wi-Fi.
+- Four Settings categories, adjustable panel opacity and outlines, and new PSP menu artwork.
+- Animated transitions between Friends and Profile, a green playing count, and persistent favorites.
+- Configurable Profile refresh under Settings → Connections → Steam API. Default 5 minutes, range 3–60 minutes.
+- More reliable background reception when Wi-Fi reconnects or PSP assigns a socket number above 63.
+
+Install the full stable-build.zip to get the PSP runtime, presets, and SteamPSPBridge. Merge the PSP folder at the root of the Memory Stick. DEV.TEST settings can be migrated by copying steam.ini, view.ini, favorites.ini and any custom backgrounds from SteamPanelDevTest to SteamPanel.
+
+On Friends, Circle pauses pages for editing favorites. Up/Down selects a friend, Left/Right changes page, X toggles the star, and Circle saves and resumes. START toggles FPS and RAM.
+
 STEAM PANEL FOR PSP
-Stable v1.5.0 | User Guide
+Stable v1.5.5 | User Guide
 480 × 272 | PSP-1000 with ARK-4 Live
 
 Steam Panel displays Steam friends, the games they are playing, and recent
@@ -18,7 +30,7 @@ INSTALL ON PSP
 1. Copy the PSP folder from this ZIP to the root of your Memory Stick.
    Merge it with the existing PSP folder and replace the included files.
    Keep your existing steam.ini, view.ini, and ImageCache. Use the complete
-   ZIP for the upgrade to v1.5.0 so the new runtime files are installed.
+   ZIP for the upgrade to v1.5.5 so the new runtime files are installed.
 2. Set up an Infrastructure Mode network in the PSP's Network Settings,
    switch on WLAN, and check the PSP's date and time. Select the Wi-Fi
    profile once in Steam Panel. Later launches reuse the saved profile.
@@ -188,10 +200,10 @@ Achievement text appears without its icon
 
 IN-APP UPDATES
 
-Install the v1.5.0 PSP upgrade using the full stable-build.zip. It
+Install the v1.5.5 PSP upgrade using the full stable-build.zip. It
 includes the bitmap font assets and updated hardware module. Merge its
 PSP folder with the one on your Memory Stick and preserve your settings.
-SteamPSPBridge can upgrade to v1.5.0 through its own update menu.
+SteamPSPBridge can upgrade to v1.5.5 through its own update menu.
 
 Stable builds include the update feature. On PSP, leave github-ca.pem
 beside EBOOT.PBP. The app checks GitHub once after Wi-Fi connects.
@@ -224,7 +236,7 @@ and your pairing code private.
 Hold L and R together for 3 seconds to show debug.info over the panel.
 The gray overlay leaves the live panel visible underneath. Release both
 buttons and hold them again for 3 seconds to return to the panel.
-Press X in debug.info to show or hide the FPS and RAM summary on the main
+Press START in debug.info to show or hide the FPS and RAM summary on the main
 panel. Press Square to switch between the overview and memory breakdown.
 The screen shows FPS, free PSP user memory, Wi-Fi and Bridge status,
 battery temperature and power, and the most recent network errors.

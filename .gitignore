@@ -13,3 +13,7 @@ view.ini
 steam-rate.txt
 download-bridge.key
 .deps/
+
+.build/
+favorites.ini*
+Screenshots/

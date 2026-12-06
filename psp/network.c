@@ -287,35 +287,71 @@ static void queue_game_notices(Network *net, const Friend *list, int count)
 static int update_profile(Network *net, CURL *curl)
 {
     static SteamProfile pending;
-    static int revision = -1, stage;
+    static int revision = -1, stage, refreshing;
+    static Uint32 refresh_started;
+    enum { PROFILE_PAGE = 5, PROFILE_BADGE, PROFILE_INVENTORY, PROFILE_FIRST_CARD };
     if (!SDL_AtomicGet(&net->profile_visible) || SDL_AtomicGet(&net->saver) || !network_online(net)) return 0;
     SDL_LockMutex(net->lock);
     int current = net->config_revision;
     Config account = net->config;
+    int loaded = net->profile.loaded;
     SDL_UnlockMutex(net->lock);
     if (!account.id[0] || !account.key[0]) return 0;
-    if (revision != current) {
+    Uint32 now = SDL_GetTicks();
+    int minutes = SDL_clamp(SDL_AtomicGet(&net->profile_refresh_minutes), 3, 60);
+    if (revision != current || stage >= PROFILE_FIRST_CARD + pending.cards) {
+        if (revision == current && !SDL_TICKS_PASSED(now, refresh_started + (Uint32)minutes * 60000u)) return 0;
+        refreshing = revision == current && loaded;
         revision = current;
         stage = 0;
+        refresh_started = now;
         memset(&pending, 0, sizeof(pending));
         pending.level = pending.games = pending.badges = pending.screenshots = -1;
+        diagnostic_log_event("profile refresh start cached=%d interval=%ds", refreshing, minutes * 60);
     }
-    enum { PROFILE_PAGE = 5, PROFILE_BADGE, PROFILE_INVENTORY, PROFILE_FIRST_CARD };
-    if (stage >= PROFILE_FIRST_CARD + pending.cards) return 0;
     char profile_cert[420];
     snprintf(profile_cert, sizeof(profile_cert), "%s/profile-ca.pem", net->update.folder);
     if (stage == 1) {
+        SDL_LockMutex(net->lock);
+        if (refreshing && net->profile.avatar_ready && !strcmp(pending.avatar_medium, net->profile.avatar_medium)) {
+            memcpy(pending.avatar_pixels, net->profile.avatar_pixels, sizeof(pending.avatar_pixels));
+            pending.avatar_ready = 1;
+        }
+        SDL_UnlockMutex(net->lock);
         Body body = {0};
-        if (pending.avatar_medium[0] && steam_avatar(curl, pending.avatar_medium, &body))
+        if (!pending.avatar_ready && pending.avatar_medium[0] && steam_avatar(curl, pending.avatar_medium, &body))
             pending.avatar_ready = decode_avatar(&body, pending.avatar_pixels, PROFILE_AVATAR_SIZE);
         free(body.data);
     } else if (stage < PROFILE_PAGE) {
-        steam_profile_stage(curl, &account, &pending, stage ? stage - 1 : 0);
-        pending.loaded = 1;
+        int ok = steam_profile_stage(curl, &account, &pending, stage ? stage - 1 : 0);
+        if (stage == 0) {
+            if (!ok || !pending.player.name[0]) {
+                stage = PROFILE_FIRST_CARD;
+                diagnostic_log_event("profile refresh summary unavailable");
+                return 1;
+            }
+            pending.loaded = 1;
+        }
     } else if (stage == PROFILE_PAGE) {
-        steam_profile_page(&account, profile_cert, &pending);
+        if (!steam_profile_page(&account, profile_cert, &pending) && refreshing) {
+            SDL_LockMutex(net->lock);
+            SteamProfile *cached = &net->profile;
+            pending.screenshots = cached->screenshots;
+            SDL_strlcpy(pending.location, cached->location, sizeof(pending.location));
+            SDL_strlcpy(pending.badge_name, cached->badge_name, sizeof(pending.badge_name));
+            SDL_strlcpy(pending.badge_xp, cached->badge_xp, sizeof(pending.badge_xp));
+            SDL_strlcpy(pending.badge_url, cached->badge_url, sizeof(pending.badge_url));
+            SDL_UnlockMutex(net->lock);
+        }
     } else if (stage == PROFILE_BADGE && pending.badge_url[0]) {
-        pending.badge_ready = steam_profile_badge(profile_cert, pending.badge_url, pending.badge_pixels);
+        SDL_LockMutex(net->lock);
+        if (refreshing && net->profile.badge_ready && !strcmp(pending.badge_url, net->profile.badge_url)) {
+            memcpy(pending.badge_pixels, net->profile.badge_pixels, sizeof(pending.badge_pixels));
+            pending.badge_ready = 1;
+        }
+        SDL_UnlockMutex(net->lock);
+        if (!pending.badge_ready)
+            pending.badge_ready = steam_profile_badge(profile_cert, pending.badge_url, pending.badge_pixels);
     } else if (stage == PROFILE_INVENTORY) {
         pending.inventory = steam_profile_inventory(&account, profile_cert, &pending) ? 1 : -1;
     } else if (stage >= PROFILE_FIRST_CARD) {
@@ -331,8 +367,31 @@ static int update_profile(Network *net, CURL *curl)
         }
     }
     ++stage;
+    int complete = stage >= PROFILE_FIRST_CARD + pending.cards;
     SDL_LockMutex(net->lock);
-    if (revision == net->config_revision) {
+    if (revision == net->config_revision && refreshing && complete) {
+        SteamProfile *cached = &net->profile;
+        if (pending.level < 0) pending.level = cached->level;
+        if (pending.badges < 0) pending.badges = cached->badges;
+        if (pending.games < 0) {
+            pending.games = cached->games;
+            memcpy(pending.top, cached->top, sizeof(pending.top));
+        }
+        if (pending.inventory < 0 && cached->inventory > 0) {
+            pending.inventory = cached->inventory;
+            pending.cards = cached->cards;
+            memcpy(pending.card, cached->card, sizeof(pending.card));
+        }
+        int changed = cached->cards != pending.cards || cached->avatar_ready != pending.avatar_ready ||
+            cached->badge_ready != pending.badge_ready || strcmp(cached->avatar_medium, pending.avatar_medium) ||
+            strcmp(cached->badge_url, pending.badge_url);
+        for (int i = 0; i < pending.cards && !changed; ++i)
+            changed = strcmp(cached->card[i].url, pending.card[i].url) || cached->card[i].ready != pending.card[i].ready;
+        *cached = pending;
+        stage = PROFILE_FIRST_CARD + pending.cards;
+        ++net->profile_revision;
+        if (changed) ++net->profile_texture_revision;
+    } else if (revision == net->config_revision && !refreshing) {
         // Publish card metadata only after its artwork is available on the Memory Stick.
         memcpy(&net->profile, &pending, offsetof(SteamProfile, card));
         if (stage == PROFILE_FIRST_CARD) {
@@ -345,6 +404,7 @@ static int update_profile(Network *net, CURL *curl)
         ++net->profile_revision;
     }
     SDL_UnlockMutex(net->lock);
+    if (complete) diagnostic_log_event("profile refresh complete cards=%d", pending.cards);
     return 1;
 }
 

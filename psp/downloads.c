@@ -18,12 +18,12 @@
 #define DOWNLOAD_PORT 47821
 enum { BRIDGE_RETRY_MS = 220, BRIDGE_READY_MS = 350, BRIDGE_MISSES = 3, BRIDGE_STANDBY_MISSES = 5 };
 
-static int bridge_online(Network *net)
+int bridge_online(Network *net)
 {
     return !panel_update_busy(&net->update) && !SDL_AtomicGet(&net->saver) && network_online(net);
 }
 
-static int parse_address(const char *code, struct sockaddr_in *address)
+int bridge_parse_address(const char *code, struct sockaddr_in *address)
 {
     unsigned char ip[4];
     for (int i = 0; i < 4; ++i) {
@@ -45,7 +45,7 @@ int download_code_valid(const char *code)
     for (int i = 0; i < 32; ++i)
         if (!isxdigit((unsigned char)code[i])) return 0;
     struct sockaddr_in address;
-    return parse_address(code, &address);
+    return bridge_parse_address(code, &address);
 }
 
 static int discover(Network *net, char *code)
@@ -130,7 +130,7 @@ static int exchange(Network *net, const char *code, const char *request, size_t 
         if (poll) poll->error = "wifi_unavailable";
         return -1;
     }
-    if (!parse_address(code, &address)) {
+    if (!bridge_parse_address(code, &address)) {
         if (poll) poll->error = "invalid_address";
         return -1;
     }

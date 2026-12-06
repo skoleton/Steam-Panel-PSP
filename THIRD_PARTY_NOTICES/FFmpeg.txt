@@ -1,0 +1,5 @@
+FFmpeg 9.1 is included as a separate executable compressed inside SteamPSPBridge.
+The Bridge extracts and invokes it as a subprocess for background conversion.
+Windows build and build information: https://www.gyan.dev/ffmpeg/builds/
+Corresponding FFmpeg release source: https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+See FFmpeg-GPL.txt for license terms.
