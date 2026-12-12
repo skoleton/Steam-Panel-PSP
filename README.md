@@ -1,5 +1,8 @@
 # Steam Panel for PSP · v2.0.0
 
+**AI**
+First things First. Yes AI help me with this project, and i know hows things around AI today slops everywhere. I do own PsP-1000 and it was just collecting dust so with help of ChatGPT we make this project. Its not perfect but with verzion v2.0.0, i feel like its getting its shape, But If anyone whants to rebuild it or make batter version of this. Just go for it!
+
 See who's playing, follow your Steam downloads and display your profile on a 480 × 272 PSP screen. Use the PSP on its own or pair it with **SteamPSPBridge** on Windows over Wi-Fi.
 
 **[Download the complete v2.0.0 ZIP](https://github.com/skoleton/Steam-Panel-PSP/releases/download/v2.0.0/stable-build.zip)** · [User guide](USER-GUIDE.txt) · [Release notes](CHANGELOG.md) · [Report a problem](https://github.com/skoleton/Steam-Panel-PSP/issues)
