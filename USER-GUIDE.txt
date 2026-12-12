@@ -1,258 +1,212 @@
-Stable v1.5.5
+STEAM PANEL FOR PSP  2.0.0
+Installation, pairing, controls and troubleshooting
+https://github.com/skoleton/Steam-Panel-PSP/releases/tag/v2.0.0
 
-- Animated backgrounds with five 30 FPS presets and custom clips converted by SteamPSPBridge and sent over Wi-Fi.
-- Four Settings categories, adjustable panel opacity and outlines, and new PSP menu artwork.
-- Animated transitions between Friends and Profile, a green playing count, and persistent favorites.
-- Configurable Profile refresh under Settings → Connections → Steam API. Default 5 minutes, range 3–60 minutes.
-- More reliable background reception when Wi-Fi reconnects or PSP assigns a socket number above 63.
+01  BEFORE YOU UPGRADE
 
-Install the full stable-build.zip to get the PSP runtime, presets, and SteamPSPBridge. Merge the PSP folder at the root of the Memory Stick. DEV.TEST settings can be migrated by copying steam.ini, view.ini, favorites.ini and any custom backgrounds from SteamPanelDevTest to SteamPanel.
+Coming from 1.5.5? Install the full stable-build.zip manually. Even if
+the old PSP updater offers a PBP, that file alone cannot add the new
+runtime assets or replace the Windows app.
 
-On Friends, Circle pauses pages for editing favorites. Up/Down selects a friend, Left/Right changes page, X toggles the star, and Circle saves and resumes. START toggles FPS and RAM.
+1. Exit Steam Panel. On the PC, use Exit Bridge in the tray.
+2. Copy your old PSP/GAME/SteamPanel directory to your PC as a backup.
+   Keep steam.ini private. Save your custom videos separately.
+3. Move the old application directory off the Memory Stick after checking
+   your backup. Install the complete new PSP folder from the ZIP.
+4. Restore only steam.ini first. Start with fresh preferences and cache.
+   Convert old custom PBG clips again from their source videos as PMF.
+5. Replace the Windows executable if you use Bridge. Pair again if needed.
+   Keep the backup until you have checked both modes.
 
-STEAM PANEL FOR PSP
-Stable v1.5.5 | User Guide
-480 × 272 | PSP-1000 with ARK-4 Live
+For a new installation, start with section 02. To roll back, exit both
+apps and restore the complete matching backup of the PSP and Windows apps.
 
-Steam Panel displays Steam friends, the games they are playing, and recent
-achievements on the PSP. It also shows your Steam profile. SteamPSPBridge
-adds Windows Steam download progress over your local network. Friends,
-achievements, and the Steam profile work directly over Wi-Fi.
+02  PSP INSTALLATION AND ACCOUNT
 
-QUICK START
+The target device is a PSP-1000 with homebrew enabled. With ARK-4 Live,
+activate ARK before launching the app. Check your PSP date and time, WLAN
+switch and Infrastructure Mode network profile.
 
-1. Copy the PSP folder to your Memory Stick and launch Steam Panel.
-2. Select your Wi-Fi profile and enter your Steam API key and SteamID64.
-3. If you want live download updates, run SteamPSPBridge.exe and pair it.
+Extract the ZIP on a PC. Copy the PSP folder to the Memory Stick root.
+The layout should include these items.
 
-INSTALL ON PSP
+  PSP/GAME/SteamPanel/
+    EBOOT.PBP
+    SteamPanelPower.prx
+    BitmapFonts/
+    Backgrounds/
+    AchievementGlow.dat
+    SteamLevels.rgba
+    cacert.pem
+    github-ca.pem
+    steam.example.ini
 
-1. Copy the PSP folder from this ZIP to the root of your Memory Stick.
-   Merge it with the existing PSP folder and replace the included files.
-   Keep your existing steam.ini, view.ini, and ImageCache. Use the complete
-   ZIP for the upgrade to v1.5.5 so the new runtime files are installed.
-2. Set up an Infrastructure Mode network in the PSP's Network Settings,
-   switch on WLAN, and check the PSP's date and time. Select the Wi-Fi
-   profile once in Steam Panel. Later launches reuse the saved profile.
-3. Start ARK Loader if you use ARK-4 Live. Open Steam Panel from the
-   Memory Stick under Game. Keep BitmapFonts, SteamPanelPower.prx,
-   cacert.pem, github-ca.pem, and profile-ca.pem in PSP/GAME/SteamPanel
-   alongside EBOOT.PBP.
+Keep the entire folder together. Avoid PSP/PSP/GAME or an extra folder
+between GAME and SteamPanel. The root psp-update.pbp is an extra copy
+for the updater. You do not need to copy it for a full installation.
 
-LANGUAGE
+Start Game > Memory Stick > Steam Panel. Choose a Wi-Fi connection.
+Press Triangle and select Connections > Steam account. Enter the Steam
+Web API key and the numeric SteamID64 for the profile you want to view.
+The 17-digit ID is different from a display name or a custom profile URL.
 
-English is the default. On PSP, press Triangle and select Language.
-On Windows, right-click the SteamPSPBridge tray icon and select Language.
-Each app saves its own choice of English, Czech, Russian, or Japanese.
+You can also copy steam.example.ini to steam.ini alongside EBOOT.PBP.
+Use a plain text editor. Replace the placeholders below with your values.
 
-STEAM FRIENDS
+  api_key=YOUR_PRIVATE_KEY
+  steam_id=YOUR_17_DIGIT_ID
 
-Open Settings with Triangle and go to API Customizations. Select Enter
-API key or Enter SteamID64 and confirm with X. The system keyboard takes a
-32-character Steam Web API key or a 17-digit SteamID64. Alternatively,
-copy steam.example.ini to steam.ini alongside EBOOT.PBP and fill it in.
-You can get your key at https://steamcommunity.com/dev/apikey.
-Keep the key private. Steam Panel fetches friend status directly from
-Steam, so the Windows bridge is optional for the friends list.
+Check that Windows has not added .txt. Obtain your own key from
+https://steamcommunity.com/dev/apikey and keep it private. Changing the
+SteamID does not grant access to private profile data. Your Steam password
+is never required in the configuration file.
 
-Left and Right change friends pages. On the connected main screen, X
-toggles FPS and RAM. If setup is incomplete, X opens the relevant setup.
-Circle goes back in Settings. Triangle explains the selected setting.
-HOME opens the system exit prompt.
-When the Steam API reports that a friend has started a game, a green
-notice slides into the bottom slot. The download or achievement panel
-continues updating behind it. API Customizations controls notifications,
-their display time, how often friends pages turn, the achievement panel,
-its wait and scrolling speed, and the friend status refresh interval.
+03  FIRST SYNC AND CONNECTION MODES
 
-STEAM PROFILE
+Standalone uses the PSP's Wi-Fi to request Steam data. The friend list
+is limited to 30. Initial sync loads friend status, avatars, achievements
+and the profile in stages. Allow the fallback countdown to finish before
+judging refresh behavior. The first status sample establishes a baseline
+so games already running do not all trigger notifications.
 
-Press R on the Friends screen to open the profile for your configured
-SteamID64. Press L to return to Friends. The profile shows the avatar,
-name, available location, level, most-played games, featured badge, and
-available numeric stats such as games, badges, and screenshots. Up to 16
-owned trading cards scroll along the bottom. Their artwork and the avatar
-are loaded when available. Steam's privacy settings control which fields,
-games, and inventory items are visible.
+Bridge lets a paired Windows PC prepare the larger roster, artwork and
+profile data. The PSP can show up to 1,000 friends. Cached artwork can
+remain available in standalone mode. A private friend list, hidden game
+details or restricted inventory may still leave sections empty.
 
-For a custom static profile background, put profile-background.png beside
-EBOOT.PBP. The app can also play a preconverted profile-background.rgb565
-loop from that folder when supplied in its local background format.
+04  WINDOWS AND WI-FI PAIRING
 
-The app loads bitmap fonts and uses a Memory Stick cache for artwork.
-It reserves 8 MiB for its heap and limits rendering to 30 FPS. In normal
-mode, it reduces the CPU and bus clocks while Steam transfers are idle.
+Run PC/SteamPSPBridge.exe from a permanent folder. Keep the PC and PSP
+on the same trusted local network. The dashboard can be reopened by
+double-clicking its notification area icon. Use Exit Bridge to stop it.
 
-PC DOWNLOADS (OPTIONAL)
+1. On Windows choose Pair automatically in Pair a PSP.
+2. On PSP open Settings > Connections > SteamPSPBridge. Enable Bridge
+   and choose Pair automatically. Enable pairing on just one PC.
+3. Compare the verification codes. Cancel if they differ. If discovery
+   fails, enter the manual pairing code from the PC on the PSP.
+4. Pairing can transfer the SteamID and API key to the PC. An empty
+   Bridge configuration can be filled from the PSP. If an existing
+   account differs, review the replacement prompt before accepting.
+5. Watch Live activity and the PSP progress bar. After initial pairing,
+   auto-connect can reuse the saved connection when Bridge is available.
 
-1. On Windows, extract and run SteamPSPBridge.exe. Find its icon by the
-   clock or under the hidden icon arrow. If Windows Firewall asks, allow
-   access on private networks. Double-click the icon or choose Open
-   dashboard in the tray menu to open the controls.
-2. Select Enable automatic pairing on Windows. Within 60 seconds,
-   select Settings > Bridge Customizations > Pair automatically on PSP. Both
-   devices must be on the same local network.
-3. The PSP turns on the download panel after pairing. It displays the
-   current game's name, progress, speed in MB/s, and remaining time
-   when available. Bridge Customizations controls the download panel
-   visibility and slide duration. Switch Bridge off to disable all
-   PC communication, including the download panel and pairing.
-   After 10 seconds without an active download, the panel scrolls up
-   to 20 unlocks from up to 12 recently played games. The PSP queries
-   the Steam Web API about once a minute and displays icons when
-   available. This also works without the PC bridge when Steam shares
-   the game details. The bridge's local list is used if no API unlocks
-   are available. An active download slides back into view.
-4. If discovery is blocked, select Manual pairing code on Windows
-   and Enter code manually on PSP. Pair again if the PC's IP changes.
+If discovery fails, check whether guest Wi-Fi isolates clients. Allow
+SteamPSPBridge on the private network in Windows Firewall. The service
+uses port 47821 for local communication. No internet port forwarding
+is needed. Check that Extreme Power Save is off when testing Bridge.
 
-If the Bridge goes into standby, use Settings > Bridge Customizations >
-Retry Bridge connection. This uses the saved pairing code.
+The dashboard can start Bridge at Windows sign-in. Exact progress uses
+the Steam client's own download data and may restart Steam. Save any
+work before enabling it. Enable the separate Steam startup option if
+you want that mode at sign-in. The Live activity download-status option
+only changes logging in the dashboard. It does not disable PSP progress.
 
-Exact progress is available when Steam runs in its local debugging mode.
-Exit Steam, then select Start Steam for exact progress in the tray menu.
-For future sign-ins, you can separately enable Start Steam for exact
-progress at sign-in and Start Bridge at Windows sign-in. These options
-start disabled on a clean Windows install. Disabling the Steam option
-restores its previous startup command. A progress value shown with ~
-is an estimate based on Steam logs.
+05  FRIENDS AND NOTIFICATIONS
 
-The Bridge starts in the tray at sign-in and after an update. Starting
-the new version from its registered path updates earlier sign-in entries.
-Closing the dashboard keeps the Bridge running. Select Exit from the
-tray menu to stop it. A shortcut with --dashboard opens the controls
-directly.
+R opens Profile. L returns to Friends. Circle pauses automatic paging.
+Use Up/Down to select a friend, Left/Right for pages and X to toggle a
+favorite. Circle saves and resumes. The minimum page duration is five
+seconds. Five pages of avatar preloading help keep transitions smooth.
 
-PSP POWER SETTINGS
+Use the Bridge Friends window to filter the roster by name or SteamID.
+Check the target mode before saving. A standalone list is smaller than
+a Bridge list. Check the game notification settings if friends begin
+playing without showing a banner. Some options depend on the active mode.
 
-Display brightness adjusts from 1% to 100%. X saves, Circle cancels the
-preview, and Square or the PSP's display button restores system control.
-If the backlight is unavailable, the app uses software dimming.
+06  PROFILE, ACHIEVEMENTS AND TRADING CARDS
 
-Under AC charging, set when charging pauses and resumes (80% and 10%
-by default). A paused charge resumes at or below the lower threshold.
-The option is enabled on a clean install. The adapter still
-powers the PSP when charging pauses, so the battery can stay near the
-upper limit. The lightning bolt shows charging, the plug shows AC power
-without charging, and the pixel battery shows battery power. Its four
-levels animate as they drop, and the indicator blinks red at 10% or less.
-Friend game notifications play a short sound as the green panel slides in.
-Connection notices slide in at the bottom right. Yellow shows reconnects,
-and red shows connection errors such as a Steam HTTP error. The notice
-has priority over the download, achievement and friend panels.
-A green notice confirms the Bridge's first reply or a successful reconnect.
-The download panel is enabled on a clean install and uses a paired Bridge.
-The PSP waits for Wi-Fi to have an IP address before contacting the Bridge.
-It retries a missing status reply once, keeps the last status through brief
-interruptions, and shows a reconnect notice after three failed polls.
-After five consecutive failed polls, the Bridge pauses. In Settings under
-Bridge Customizations, choose Retry Bridge connection to use the saved pairing
-or pair again if the PC address or pairing code has changed.
-Steam requests also wait for Wi-Fi, and HTTP 429 pauses Steam API requests.
-On Windows, the Bridge records request and reply timestamps in
-%LOCALAPPDATA%\SteamPanelPSP\Bridge.log.
-Friend status refreshes 5 seconds after each completed update by default
-(adjustable from 5 to 600 seconds). The friend list and achievements
-refresh on a 60-second interval. The PSP leaves at least 1.2 seconds between
-Steam Web API calls, including the first call after launch. HTTP 429
-honors Retry-After or waits at least 60 seconds. A server pause is kept
-in steam-rate.txt for subsequent launches when the PSP clock is valid.
-SteamPanelPower.prx must stay alongside EBOOT.PBP for hardware control.
+Profile fields depend on the data Steam exposes. A profile can have a
+visible avatar and badge while game totals or playtime remain hidden.
+Use Bridge if the PSP cannot process a large animated avatar frame.
 
-Extreme Power Save is a session toggle in Settings. Press X to switch it
-on or off. It applies Dark Mode, sets brightness to 1%, and requests that
-the Memory Stick, Wi-Fi and power LEDs stay off. The hardware can still
-manage the charge LED. Turning the mode off restores normal power and
-theme settings. A worn battery can make low clock speeds unstable.
+For rare achievements choose Find rare achievements on the PC. The
+search checks games in sequence and can take a long time in a large
+library. Watch progress instead of restarting the scan. The result can
+contain up to 100 achievements with up to five per game.
 
-Extreme Power Save also pauses the Bridge and uses the saved Wi-Fi
-profile to update friends and achievements about every two minutes. Wi-Fi stays connected
-between updates. Keep the PSP's physical WLAN switch on.
-The CPU target stays at 100 MHz, including while Steam updates. The menu
-shows the requested clock and the PSP's current clock.
-A fading spinner to the left of Settings shows activity from the Steam API.
-It fades out after the final API request for the refresh. The friends pages
-keep cycling from the last successful refresh, even while disconnected.
-Achievements stay in the bottom ticker. New games from friends are
-shown one at a time. Connection messages and game alert sounds are muted.
-Steam API spacing and server rate limits apply.
+For a new card catalog, connect Bridge and open Trading cards on the PSP.
+Start the scan and keep both apps running through the transfer. Bridge
+looks in the Steam Community inventory. It does not inspect every game's
+separate inventory. Once cards have appeared, three consecutive pages
+without cards can end the scan early. If cards occur farther down, this
+shortcut can miss them. Duplicate entries are skipped.
 
-TROUBLESHOOTING
+Bridge prepares images ahead of time and transfers up to 32 at once.
+The PSP stores the catalog by SteamID. A completed catalog can be used
+without Bridge. A new scan requires Bridge.
 
-No Steam friends or achievements
-  Check your Wi-Fi, PSP date and time, SteamID64, API key, and Steam profile
-  privacy. Some games do not provide achievement statistics. If Steam
-  rejects one game with HTTP 400, the app continues with the other games.
+Choose profile cards opens the two-column picker.
+  Left/Right     Switch between Selected and Catalog
+  Up/Down        Highlight a card and view its image and game
+  L/R            Move by a page
+  X              Add or remove a card
+  Square         Save up to 16 cards to the profile
+  Circle         Return
 
-Steam HTTP 429
-  Steam has limited requests. Let the app wait for the cooldown to expire.
+Save before leaving. Foil glow controls the catalog preview and profile.
+Steam uses animated purple light, Original uses multiple colors and Off
+disables the effect. Regular cards are unaffected.
 
-Bridge says Waiting, Reconnecting, or Paused
-  Check that the round SPSPB icon is present in the Windows tray, both
-  devices are on the same local network, and Windows Firewall allows the
-  Bridge on private networks. Use Retry Bridge connection in Settings.
-  Pair again if your PC changed IP address or the pairing code changed.
-  Bridge communication is paused while Extreme Power Save is active.
+07  BACKGROUNDS AND POWER
 
-Achievement text appears without its icon
-  The Steam image servers may be temporarily unavailable. The app retries
-  later and can show a matching icon already received from the Bridge.
+Use Convert background on Windows. Select a clip up to 20 seconds long.
+Choose 384, 512, 640, 768, 1000, 1200 or 1500 kbps. A higher bitrate
+usually preserves more detail and makes a larger transfer. Try 768 kbps
+first. Keep the original video if you want to convert it again.
 
-IN-APP UPDATES
+Use Receive from Bridge in the PSP background settings and follow the
+PC transfer prompt. Keep Wi-Fi connected until the PSP finishes writing.
+Choose the title and quality in the background list. If the screen stays
+dark, disable Extreme Power Save and try a bundled PMF first.
 
-Install the v1.5.5 PSP upgrade using the full stable-build.zip. It
-includes the bitmap font assets and updated hardware module. Merge its
-PSP folder with the one on your Memory Stick and preserve your settings.
-SteamPSPBridge can upgrade to v1.5.5 through its own update menu.
+Extreme Power Save dims the display, uses a dark theme, pauses Bridge
+and keeps Wi-Fi connected. Its reduced clock may affect performance.
+For diagnostics, switch it off before comparing behavior.
 
-Stable builds include the update feature. On PSP, leave github-ca.pem
-beside EBOOT.PBP. The app checks GitHub once after Wi-Fi connects.
-SteamPSPBridge checks once at startup and shows notices near the Windows
-tray. A new version is installed only after you confirm the update.
+08  CACHE, RESETS AND DIAGNOSTICS
 
-When a future release includes a compatible PSP update, choose Settings >
-App updates > Check for updates and confirm with X. After installation,
-exit with HOME and reopen the app. In the Windows tray, choose Check for
-updates and confirm. SteamPSPBridge restarts in the tray.
+START toggles the FPS and memory overlay. Hold L + R for three seconds
+to open or close debug.info. Square switches memory views. Triangle
+opens asset and storage diagnostics. Enable Debug.log under Debug when
+collecting a reproduction. Note the time and the action that failed.
 
-The update files are checked against GitHub's SHA-256 digest. The PSP
-keeps its previous EBOOT as EBOOT.BAK. Windows keeps SteamPSPBridge.exe.bak.
-API and pairing settings are stored separately and survive updates.
+On Windows, Open log and Open data folder point to the Bridge files in
+%LOCALAPPDATA%\SteamPanelPSP. Clear cache on Windows is separate from
+a PSP reset. Try reconnecting before clearing either cache.
 
-DIAGNOSTICS
+Back up custom backgrounds before using either PSP reset.
+  Yellow    Clears settings, cache, pairing and custom backgrounds.
+            Keeps steam.ini.
+  Red       Also deletes steam.ini and its backups.
+Both keep bundled backgrounds and restart with Endless Summer 1500 kbps.
 
-Logging is off on a clean install. Enable it under Settings > Debug.log.
-The file is kept across restarts. At 5 MB the app removes approximately
-3 MB of its oldest entries. Clear log removes the current entries by hand.
-The log records timings for Steam, Bridge, image loading and slow frames,
-along with memory readings. Exit the app normally to flush pending entries.
+09  TROUBLESHOOTING AND UPDATES
 
-For a connection problem, collect these files from the same test:
-  PSP: PSP/GAME/SteamPanel/Debug.log
-  PC:  %LOCALAPPDATA%\SteamPanelPSP\Bridge.log
-Review the logs before posting them publicly. Keep steam.ini, your API key,
-and your pairing code private.
+Corrupted data or missing text
+  Check the folder layout, homebrew environment and complete runtime
+  files. Reinstall the full ZIP if only the PBP was replaced.
 
-Hold L and R together for 3 seconds to show debug.info over the panel.
-The gray overlay leaves the live panel visible underneath. Release both
-buttons and hold them again for 3 seconds to return to the panel.
-Press START in debug.info to show or hide the FPS and RAM summary on the main
-panel. Press Square to switch between the overview and memory breakdown.
-The screen shows FPS, free PSP user memory, Wi-Fi and Bridge status,
-battery temperature and power, and the most recent network errors.
-RX and TX cover this session's Steam Panel HTTP and Bridge UDP traffic.
-Rates update about once a second. DNS, TLS and packet overhead are excluded.
-Free user RAM is outside the app's reserved heap. App RAM combines the
-loaded executable and live heap allocations. Heap shows used / reserved.
-Memory separates fixed buffers and code from live heap usage. It shows
-the current and peak allocations for fonts, textures, TLS and transfers,
-JSON, and image decoding. System + other estimates the remaining RAM on a
-32 MiB PSP-1000 after
-subtracting free user RAM, the executable and the full heap reservation.
-It includes system reservations and allocations outside the app's heap.
+HTTP 429
+  Steam is throttling requests. Let the displayed cooldown expire.
+  Avoid repeated scans or multiple clients refreshing the same account.
 
-FONTS AND LICENCES
+HTTP 500 during an achievement scan
+  The remote service returned a server error. Note the game and time,
+  retry later and check whether other games work.
 
-The package includes bitmap assets derived from Noto Sans and Noto Sans
-JP under the SIL Open Font License. See the matching notices in LICENCE.
-Steam Panel for PSP is an independent homebrew project.
+curl 23 / curl 28
+  23 indicates that received data could not be written or accepted.
+  Check free space and logs. 28 indicates a timeout. Check Wi-Fi and
+  whether another request succeeds before restarting the app.
+
+Missing downloads or cards
+  Verify Bridge is connected. Check profile and inventory visibility.
+  Wait for the catalog transfer and save a selection with Square.
+
+For future updates read the release notes before installing. Prefer
+the full ZIP whenever runtime files or companion requirements change.
+For help visit https://github.com/skoleton/Steam-Panel-PSP/issues
+Include version, PSP model, firmware, mode, time, steps and a short log
+excerpt. Remove API keys, pairing secrets and private account data.
+Never attach steam.ini or the full Bridge data directory.
